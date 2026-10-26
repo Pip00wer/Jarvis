@@ -4,6 +4,7 @@ import ollama
 from jarvis.tools import application, time, shutdown
 from jarvis.voice import speech_to_text as stt
 from jarvis.voice import text_to_speech as tts
+from jarvis.voice import wake_word
 
 
 available_functions = {
@@ -38,6 +39,9 @@ def main():
     tts.speak("Jarvis est en ligne. Dites 'exit' pour quitter.")
 
     while active:
+        wake_word.wait_for_wake_word()
+        tts.speak("Je vous écoute.")
+
         audio = stt.record_audio("test")
         transcript = stt.audio_transcription(audio)
 

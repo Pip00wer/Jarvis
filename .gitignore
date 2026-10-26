@@ -2,3 +2,4 @@
 /notebook
 __pycache__/
 *.py[cod]
+*.wav

@@ -13,10 +13,9 @@ RATE = 16000
 CHUNK = 1280  # 80 ms à 16 kHz
 
 THRESHOLD = 0.5
-
-# Après une détection, on ignore le wake word
-# pendant quelques secondes.
-COOLDOWN = 3.0
+DETECTION_PATIENCE = 2
+RELEASE_THRESHOLD = 0.3
+RELEASE_FRAMES = 5
 
 
 # ============================================================
@@ -30,6 +29,10 @@ WAKEWORD_PATH = (
     / "ww_models"
     / "Salut_Jarvisse_20260601_005854.onnx"
 )
+MODEL_NAME = WAKEWORD_PATH.stem
+
+_wake_word_armed = True
+_low_score_frames = 0
 
 
 # ============================================================
@@ -42,8 +45,7 @@ if not WAKEWORD_PATH.exists():
     )
 
 model = Model(
-    wakeword_models=[str(WAKEWORD_PATH)],
-    inference_framework="onnx"
+    wakeword_model_paths=[str(WAKEWORD_PATH)]
 )
 
 print("Modèle wake word chargé !")
@@ -56,7 +58,6 @@ print("Modèle wake word chargé !")
 def wait_for_wake_word():
 
     detected = False
-    cooldown_remaining = 0
 
     print()
     print('🎙️ En attente de "Salut Jarvis"...')
@@ -64,42 +65,49 @@ def wait_for_wake_word():
     def callback(indata, frames, time_info, status):
 
         nonlocal detected
-        nonlocal cooldown_remaining
+        global _wake_word_armed, _low_score_frames
+
+        if detected:
+            return
 
         if status:
             print(status)
-
-        # Si on vient de détecter le wake word,
-        # on ignore les prochaines fenêtres.
-        if cooldown_remaining > 0:
-            cooldown_remaining -= 1
-            return
 
         # Conversion float32 -> int16
         audio = (
             indata[:, 0] * 32767
         ).astype(np.int16)
 
-        prediction = model.predict(audio)
+        prediction = model.predict(
+            audio,
+            patience={MODEL_NAME: DETECTION_PATIENCE},
+            threshold={MODEL_NAME: THRESHOLD},
+        )
+        # patience masque les scores faibles dans prediction; le buffer garde le score brut.
+        raw_score = model.prediction_buffer[MODEL_NAME][-1]
 
-        for name, score in prediction.items():
+        if not _wake_word_armed:
+            if raw_score <= RELEASE_THRESHOLD:
+                _low_score_frames += 1
 
-            if score >= THRESHOLD:
+                if _low_score_frames >= RELEASE_FRAMES:
+                    _wake_word_armed = True
+                    _low_score_frames = 0
+            else:
+                _low_score_frames = 0
 
-                print()
-                print("================================")
-                print("⚡ SALUT JARVIS DÉTECTÉ !")
-                print("================================")
-                print()
+            return
 
-                detected = True
+        if prediction[MODEL_NAME] >= THRESHOLD:
+            print()
+            print("================================")
+            print("⚡ SALUT JARVIS DÉTECTÉ !")
+            print("================================")
+            print()
 
-                # Environ 3 secondes de blocage
-                cooldown_remaining = int(
-                    COOLDOWN * RATE / CHUNK
-                )
-
-                return
+            detected = True
+            _wake_word_armed = False
+            _low_score_frames = 0
 
     with sd.InputStream(
         samplerate=RATE,
