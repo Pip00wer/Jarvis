@@ -9,37 +9,66 @@ import numpy as np
 from jarvis.voice import wake_word
 
 
-class SequenceModel:
-    def __init__(self, scores):
-        self.scores = iter(scores)
-        self.prediction_buffer = defaultdict(lambda: deque(maxlen=30))
-        self.predict_calls = 0
-
-    def predict(self, audio, patience, threshold):
-        self.predict_calls += 1
-        model_name = wake_word.MODEL_NAME
-        score = next(self.scores)
-        buffer = self.prediction_buffer[model_name]
-        buffer.append(score)
-
-        required_frames = patience[model_name]
-        minimum_score = threshold[model_name]
-        if sum(
-            value >= minimum_score
-            for value in list(buffer)[-required_frames:]
-        ) < required_frames:
-            return {model_name: 0.0}
-
-        return {model_name: score}
-
-
-class WakeWordTests(TestCase):
+class WakeWordGateTests(TestCase):
     def setUp(self):
-        wake_word._wake_word_armed = True
-        wake_word._low_score_frames = 0
+        self.gate = wake_word.WakeWordGate()
+        wake_word._wake_word_gate.reset()
 
-    def run_detection(self, scores):
-        model = SequenceModel(scores)
+    def test_brief_score_peak_does_not_trigger(self):
+        self.assertFalse(self.gate.update(0.0, 0.8))
+        self.assertFalse(self.gate.update(0.0, 0.1))
+        self.assertTrue(self.gate.armed)
+
+    def test_held_high_score_triggers_only_once(self):
+        self.assertTrue(self.gate.update(0.8, 0.8))
+
+        for _ in range(8):
+            self.assertFalse(self.gate.update(0.8, 0.8))
+
+        self.assertFalse(self.gate.armed)
+
+    def test_low_scores_rearm_gate_for_a_new_detection(self):
+        self.assertTrue(self.gate.update(0.8, 0.8))
+
+        for _ in range(wake_word.RELEASE_FRAMES - 1):
+            self.assertFalse(self.gate.update(0.0, 0.2))
+            self.assertFalse(self.gate.armed)
+
+        self.assertFalse(self.gate.update(0.0, 0.2))
+        self.assertTrue(self.gate.armed)
+
+        self.assertFalse(self.gate.update(0.0, 0.8))
+        self.assertTrue(self.gate.update(0.8, 0.8))
+
+    def test_wait_uses_model_patience_and_detects(self):
+        wake_word._wake_word_gate.reset()
+        scores = iter([0.7, 0.8])
+        model = type("FakeModel", (), {})()
+        model.prediction_buffer = defaultdict(lambda: deque(maxlen=30))
+
+        def predict(audio, patience, threshold):
+            self.assertEqual(
+                patience,
+                {wake_word.MODEL_NAME: wake_word.DETECTION_PATIENCE},
+            )
+            self.assertEqual(
+                threshold,
+                {wake_word.MODEL_NAME: wake_word.THRESHOLD},
+            )
+            score = next(scores)
+            model_scores = model.prediction_buffer[wake_word.MODEL_NAME]
+            model_scores.append(score)
+            recent_scores = list(model_scores)[-patience[wake_word.MODEL_NAME]:]
+            if all(
+                value >= threshold[wake_word.MODEL_NAME]
+                for value in recent_scores
+            ):
+                prediction_score = score
+            else:
+                prediction_score = 0.0
+            return {wake_word.MODEL_NAME: prediction_score}
+
+        model.predict = predict
         stream = {}
 
         class FakeInputStream:
@@ -62,31 +91,48 @@ class WakeWordTests(TestCase):
 
         with (
             redirect_stdout(StringIO()),
-            patch.object(wake_word, "model", model),
+            patch.object(wake_word, "_get_model", return_value=model),
             patch.object(wake_word.sd, "InputStream", side_effect=input_stream),
             patch.object(wake_word.sd, "sleep", side_effect=sleep),
         ):
             wake_word.wait_for_wake_word()
 
-        return model.predict_calls
+        self.assertFalse(wake_word._wake_word_gate.armed)
 
-    def test_brief_high_score_does_not_trigger(self):
-        calls = self.run_detection([0.8, 0.1, 0.1, 0.1, 0.7, 0.8])
+    def test_model_error_in_audio_callback_is_propagated(self):
+        wake_word._wake_word_gate.reset()
+        model = type("FailingModel", (), {})()
+        model.prediction_buffer = defaultdict(lambda: deque(maxlen=30))
 
-        self.assertEqual(calls, 6)
-        self.assertFalse(wake_word._wake_word_armed)
+        def predict(*args, **kwargs):
+            raise RuntimeError("inference failed")
 
-    def test_held_high_score_requires_low_scores_before_rearming(self):
-        first_call_count = self.run_detection([0.7, 0.8])
-        self.assertEqual(first_call_count, 2)
-        self.assertFalse(wake_word._wake_word_armed)
+        model.predict = predict
+        stream = {}
 
-        second_call_count = self.run_detection(
-            [0.9] * 8 + [0.2] * wake_word.RELEASE_FRAMES + [0.7, 0.8]
-        )
+        class FakeInputStream:
+            def __init__(self, callback):
+                self.callback = callback
 
-        self.assertEqual(
-            second_call_count,
-            8 + wake_word.RELEASE_FRAMES + 2,
-        )
-        self.assertFalse(wake_word._wake_word_armed)
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+        def input_stream(**kwargs):
+            stream["input"] = FakeInputStream(kwargs["callback"])
+            return stream["input"]
+
+        def sleep(_):
+            audio = np.zeros((wake_word.CHUNK, 1), dtype=np.float32)
+            stream["input"].callback(audio, wake_word.CHUNK, None, None)
+
+        with (
+            redirect_stdout(StringIO()),
+            patch.object(wake_word, "_get_model", return_value=model),
+            patch.object(wake_word.sd, "InputStream", side_effect=input_stream),
+            patch.object(wake_word.sd, "sleep", side_effect=sleep),
+            self.assertRaises(wake_word.WakeWordError),
+        ):
+            wake_word.wait_for_wake_word()

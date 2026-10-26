@@ -4,7 +4,6 @@ from collections import deque
 import numpy as np
 import sounddevice as sd
 from scipy.io.wavfile import write
-from faster_whisper import WhisperModel
 from . import voice_activity as va
 
 
@@ -23,28 +22,42 @@ PRE_BUFFER_FRAMES = int(PRE_BUFFER_DURATION / 0.02)
 # pour confirmer que quelqu'un parle
 START_SPEECH_FRAMES = 3
 
+MAX_WAIT_FOR_SPEECH = 10.0
+MAX_WAIT_FOR_SPEECH_FRAMES = int(MAX_WAIT_FOR_SPEECH / 0.02)
+MAX_RECORDING_DURATION = 20.0
+MAX_RECORDING_FRAMES = int(MAX_RECORDING_DURATION / 0.02)
 
-model = WhisperModel(
-    "small",
-    device="cpu",
-    compute_type="int8"
-)
-
-print("Modèle chargé")
+model = None
 
 
-def record_audio(filename):
+class AudioCaptureError(RuntimeError):
+    pass
 
+
+def _get_model():
+    global model
+
+    if model is None:
+        from faster_whisper import WhisperModel
+
+        model = WhisperModel(
+            "small",
+            device="cpu",
+            compute_type="int8"
+        )
+        print("Modèle chargé")
+
+    return model
+
+
+def record_audio(filename: str) -> str | None:
     frames = []
-
-    pre_buffer = deque(
-        maxlen=PRE_BUFFER_FRAMES
-    )
-
+    pre_buffer = deque(maxlen=PRE_BUFFER_FRAMES)
     recording = False
-
     speech_frames = 0
     silence_frames = 0
+    wait_frames = 0
+    recording_frames = 0
 
     print("Listening...")
 
@@ -56,8 +69,12 @@ def record_audio(filename):
     ) as stream:
 
         while True:
-
             audio, overflowed = stream.read(CHUNK)
+
+            if overflowed:
+                raise AudioCaptureError(
+                    "Le tampon audio a débordé ; la capture est incomplète."
+                )
 
             # Copie du buffer audio
             audio = audio.copy()
@@ -74,6 +91,7 @@ def record_audio(filename):
             # ==================================
 
             if not recording:
+                wait_frames += 1
 
                 # Toujours conserver les dernières
                 # 500 ms d'audio
@@ -99,34 +117,35 @@ def record_audio(filename):
                     frames.extend(
                         list(pre_buffer)
                     )
+                    recording_frames = len(frames)
 
                     # Le compteur de silence repart de zéro
                     silence_frames = 0
+                elif wait_frames >= MAX_WAIT_FOR_SPEECH_FRAMES:
+                    print("Aucune parole détectée avant le délai maximal.")
+                    return None
 
             # ==================================
             # ENREGISTREMENT
             # ==================================
-
             else:
-
                 frames.append(audio)
-
+                recording_frames += 1
                 if speech_detected:
-
                     silence_frames = 0
-
                 else:
-
                     silence_frames += 1
 
                     if silence_frames >= SILENCE_FRAMES:
-
                         print(
                             "Silence detected, "
                             "stopping recording."
                         )
-
                         break
+
+                if recording_frames >= MAX_RECORDING_FRAMES:
+                    print("Durée maximale d'enregistrement atteinte.")
+                    break
 
     # ==================================
     # SAUVEGARDE
@@ -168,13 +187,12 @@ def record_audio(filename):
     return filepath
 
 
-def audio_transcription(filename):
-
-    segments, info = model.transcribe(
+def audio_transcription(filename: str) -> str:
+    segments = _get_model().transcribe(
         filename,
         beam_size=5,
         language="fr"
-    )
+    )[0]
 
     text = ""
 

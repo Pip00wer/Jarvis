@@ -24,13 +24,6 @@ VOLUME = "+0%"
 
 
 # ============================================================
-# INITIALISATION
-# ============================================================
-
-pygame.mixer.init()
-
-
-# ============================================================
 # GÉNÉRATION AUDIO
 # ============================================================
 
@@ -51,7 +44,7 @@ async def generate_audio(text: str, filename: str):
 # FAIRE PARLER JARVIS
 # ============================================================
 
-def speak(text: str):
+def speak(text: str) -> bool:
 
     print("🔊 JARVIS parle...")
 
@@ -61,7 +54,11 @@ def speak(text: str):
         f"jarvis_{uuid.uuid4().hex}.mp3"
     )
 
+    succeeded = False
+
     try:
+        if pygame.mixer.get_init() is None:
+            pygame.mixer.init()
 
         # Génération de la voix
         asyncio.run(
@@ -76,15 +73,17 @@ def speak(text: str):
         while pygame.mixer.music.get_busy():
             pygame.time.Clock().tick(20)
 
+        succeeded = True
     except Exception as e:
-
         print(f"❌ Erreur TTS : {e}")
 
     finally:
-
-        # Libérer complètement le fichier
-        pygame.mixer.music.stop()
-        pygame.mixer.music.unload()
+        if pygame.mixer.get_init() is not None:
+            try:
+                pygame.mixer.music.stop()
+                pygame.mixer.music.unload()
+            except pygame.error as error:
+                print(f"❌ Erreur de nettoyage audio : {error}")
 
         # Supprimer le fichier temporaire
         try:
@@ -93,3 +92,4 @@ def speak(text: str):
             pass
 
     print("🔊 JARVIS a terminé.")
+    return succeeded
