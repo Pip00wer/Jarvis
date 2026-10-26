@@ -1,16 +1,21 @@
+import re
+
+
+EXIT_COMMANDS = {
+    "arrête toi",
+    "arrête",
+    "quitte",
+    "quitte jarvis",
+    "au revoir",
+    "à bientôt",
+    "bonne nuit",
+    "exit",
+}
+
+
 def is_exit_command(text):
-    text = text.lower().strip()
+    normalized_text = " ".join(
+        re.sub(r"[^\w\s]", " ", text.casefold()).split()
+    )
 
-    commands = [
-        "arrête toi",
-        "arrête-toi",
-        "arrête",
-        "quitte",
-        "quitte jarvis",
-        "au revoir",
-        "à bientôt",
-        "bonne nuit",
-        "exit"
-    ]
-
-    return any(command in text for command in commands)
+    return normalized_text in EXIT_COMMANDS

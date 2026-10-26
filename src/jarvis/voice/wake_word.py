@@ -2,7 +2,6 @@ from pathlib import Path
 
 import numpy as np
 import sounddevice as sd
-from openwakeword.model import Model
 
 
 # ============================================================
@@ -31,24 +30,60 @@ WAKEWORD_PATH = (
 )
 MODEL_NAME = WAKEWORD_PATH.stem
 
-_wake_word_armed = True
-_low_score_frames = 0
+
+class WakeWordGate:
+    def __init__(self):
+        self.armed = True
+        self.low_score_frames = 0
+
+    def reset(self):
+        self.armed = True
+        self.low_score_frames = 0
+
+    def update(self, prediction_score: float, raw_score: float) -> bool:
+        if not self.armed:
+            if raw_score <= RELEASE_THRESHOLD:
+                self.low_score_frames += 1
+
+                if self.low_score_frames >= RELEASE_FRAMES:
+                    self.armed = True
+                    self.low_score_frames = 0
+            else:
+                self.low_score_frames = 0
+
+            return False
+
+        if prediction_score >= THRESHOLD:
+            self.armed = False
+            self.low_score_frames = 0
+            return True
+
+        return False
 
 
-# ============================================================
-# CHARGEMENT DU MODÈLE
-# ============================================================
+class WakeWordError(RuntimeError):
+    pass
 
-if not WAKEWORD_PATH.exists():
-    raise FileNotFoundError(
-        f"Modèle wake word introuvable : {WAKEWORD_PATH}"
-    )
 
-model = Model(
-    wakeword_model_paths=[str(WAKEWORD_PATH)]
-)
+_wake_word_gate = WakeWordGate()
+_model = None
 
-print("Modèle wake word chargé !")
+
+def _get_model():
+    global _model
+
+    if _model is None:
+        if not WAKEWORD_PATH.exists():
+            raise FileNotFoundError(
+                f"Modèle wake word introuvable : {WAKEWORD_PATH}"
+            )
+
+        from openwakeword.model import Model
+
+        _model = Model(wakeword_model_paths=[str(WAKEWORD_PATH)])
+        print("Modèle wake word chargé !")
+
+    return _model
 
 
 # ============================================================
@@ -58,16 +93,18 @@ print("Modèle wake word chargé !")
 def wait_for_wake_word():
 
     detected = False
+    callback_error = None
+    wake_word_model = _get_model()
 
     print()
     print('🎙️ En attente de "Salut Jarvis"...')
 
-    def callback(indata, frames, time_info, status):
+    def callback(indata, _frames, _time_info, status):
 
         nonlocal detected
-        global _wake_word_armed, _low_score_frames
+        nonlocal callback_error
 
-        if detected:
+        if detected or callback_error is not None:
             return
 
         if status:
@@ -78,36 +115,25 @@ def wait_for_wake_word():
             indata[:, 0] * 32767
         ).astype(np.int16)
 
-        prediction = model.predict(
-            audio,
-            patience={MODEL_NAME: DETECTION_PATIENCE},
-            threshold={MODEL_NAME: THRESHOLD},
-        )
-        # patience masque les scores faibles dans prediction; le buffer garde le score brut.
-        raw_score = model.prediction_buffer[MODEL_NAME][-1]
+        try:
+            prediction = wake_word_model.predict(
+                audio,
+                patience={MODEL_NAME: DETECTION_PATIENCE},
+                threshold={MODEL_NAME: THRESHOLD},
+            )
+            # patience masque les scores faibles dans prediction; le buffer garde le score brut.
+            raw_score = wake_word_model.prediction_buffer[MODEL_NAME][-1]
 
-        if not _wake_word_armed:
-            if raw_score <= RELEASE_THRESHOLD:
-                _low_score_frames += 1
+            if _wake_word_gate.update(prediction[MODEL_NAME], raw_score):
+                print()
+                print("================================")
+                print("⚡ SALUT JARVIS DÉTECTÉ !")
+                print("================================")
+                print()
 
-                if _low_score_frames >= RELEASE_FRAMES:
-                    _wake_word_armed = True
-                    _low_score_frames = 0
-            else:
-                _low_score_frames = 0
-
-            return
-
-        if prediction[MODEL_NAME] >= THRESHOLD:
-            print()
-            print("================================")
-            print("⚡ SALUT JARVIS DÉTECTÉ !")
-            print("================================")
-            print()
-
-            detected = True
-            _wake_word_armed = False
-            _low_score_frames = 0
+                detected = True
+        except Exception as error:
+            callback_error = error
 
     with sd.InputStream(
         samplerate=RATE,
@@ -119,6 +145,10 @@ def wait_for_wake_word():
 
         while not detected:
             sd.sleep(100)
+            if callback_error is not None:
+                raise WakeWordError(
+                    f"Erreur pendant la détection du wake word : {callback_error}"
+                ) from callback_error
 
     return True
 

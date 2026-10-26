@@ -1,5 +1,5 @@
-
 import ollama
+import sounddevice as sd
 
 from jarvis.tools import application, time, shutdown
 from jarvis.voice import speech_to_text as stt
@@ -39,11 +39,37 @@ def main():
     tts.speak("Jarvis est en ligne. Dites 'exit' pour quitter.")
 
     while active:
-        wake_word.wait_for_wake_word()
+        try:
+            wake_word.wait_for_wake_word()
+        except wake_word.WakeWordError as error:
+            print(f"Échec de la détection du mot d'activation : {error}")
+            break
+        except sd.PortAudioError as error:
+            print(f"Erreur d'accès au microphone : {error}")
+            break
+
         tts.speak("Je vous écoute.")
 
-        audio = stt.record_audio("test")
-        transcript = stt.audio_transcription(audio)
+        try:
+            audio = stt.record_audio("test")
+        except stt.AudioCaptureError as error:
+            print(f"Capture audio interrompue : {error}")
+            tts.speak("La capture audio a échoué. Réessayons.")
+            continue
+        except sd.PortAudioError as error:
+            print(f"Erreur d'accès au microphone : {error}")
+            break
+
+        if audio is None:
+            tts.speak("Je n'ai pas entendu de commande.")
+            continue
+
+        try:
+            transcript = stt.audio_transcription(audio)
+        except (OSError, RuntimeError) as error:
+            print(f"Erreur de reconnaissance vocale : {error}")
+            tts.speak("Je n'ai pas pu reconnaître votre commande.")
+            continue
 
         print(f"Vous : {transcript}")
         user_input = transcript.strip()
@@ -57,20 +83,30 @@ def main():
             active = False
             continue
 
+        conversation_start = len(messages)
         messages.append({
             "role": "user",
             "content": user_input,
         })
 
         while True:
-            response = ollama.chat(
-                model="llama3.2:latest",
-                messages=messages,
-                tools=[
-                    application.open_application,
-                    time.get_current_time,
-                ],
-            )
+            try:
+                response = ollama.chat(
+                    model="llama3.2:latest",
+                    messages=messages,
+                    tools=[
+                        application.open_application,
+                        time.get_current_time,
+                    ],
+                )
+            except (ollama.RequestError, ollama.ResponseError) as error:
+                del messages[conversation_start:]
+                print(f"Erreur de communication avec Ollama : {error}")
+                tts.speak(
+                    "Je ne peux pas joindre le modèle pour le moment. "
+                    "Vous pouvez réessayer."
+                )
+                break
 
             assistant_message = response.message
             messages.append(assistant_message)
