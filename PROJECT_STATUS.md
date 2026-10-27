@@ -15,7 +15,10 @@ par l'utilisateur sont consignés ci-dessous sans généraliser leurs résultats
 Statut global : **chaîne locale implémentée et validée avec modèles/services
 réels sur audio synthétique ; échanges vocaux successifs et arrêt clavier
 confirmés par l'utilisateur ; contrôle des outils avec confirmation vocale
-implémenté et testé automatiquement ; essai Internet coupé reporté**.
+implémenté et testé automatiquement ; notes SQLite locales implémentées et
+testées avec Ollama et audio synthétique, fonctionnement après relancement
+et recherche vocale confirmés par l'utilisateur ;
+essai Internet coupé reporté**.
 
 ## Architecture et technologies
 
@@ -34,6 +37,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50 |
 | Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | Piper 1.8.0 sur CPU, `fr_FR-siwis-medium`, WAV en mémoire et pygame-ce |
 | Outils Windows | [application.py](src/jarvis/tools/application.py) | pywin32/COM, raccourcis du menu Démarrer, `os.startfile` |
+| Notes persistantes | [notes.py](src/jarvis/tools/notes.py) | SQLite standard, `%LOCALAPPDATA%\Jarvis\notes.sqlite3`, ajout/lecture/recherche |
 | Heure et sortie de Jarvis | [time.py](src/jarvis/tools/time.py), [shutdown.py](src/jarvis/tools/shutdown.py) | Bibliothèque standard ; aucune extinction de Windows |
 
 Edge TTS et ses dépendances spécifiques ont été retirés. `httpx`, déjà utilisé
@@ -61,10 +65,11 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Un échec TTS stoppe l'interaction au lieu de continuer silencieusement.
   Les erreurs fatales renvoient le code 1 ; `Ctrl+C` termine avec nettoyage.
   Le client HTTP Ollama et le mixer sont fermés en sortie.
-- Deux outils exposés au modèle : ouverture d'application et heure courante.
+- Cinq outils exposés au modèle : ouverture d'application, heure courante,
+  ajout d'une note, dernières notes et recherche dans les notes.
   Une liste d'autorisation indépendante du modèle contrôle les noms, les
   arguments attendus et leurs types avant exécution. Les outils inconnus,
-  arguments invalides et exceptions sont signalés et retournés au modèle.
+  arguments invalides et exceptions sont signalés et conservés dans l'historique.
 - L'heure reste sans confirmation. Chaque ouverture d'application exige
   une nouvelle confirmation vocale après résolution du nom : seul « oui »
   comme réponse entière autorise ce lancement. Silence, refus, réponse
@@ -83,6 +88,12 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   et termine la demande, sans reformulation par le modèle.
 - Une réponse de Jarvis terminée par « ? » ouvre une seule écoute de suivi
   sans wake word ; sans parole, retour silencieux en veille.
+- Notes locales : ajout explicite sans confirmation supplémentaire, texte
+  limité à 1 000 caractères, date UTC et identifiant persistants. Lecture et
+  recherche textuelle sans casse ni accents, cinq résultats maximum ; aucune
+  modification, suppression ou mémoire automatique des conversations.
+  Les résultats sont prononcés sans reformulation ni écoute de suivi déclenchée
+  par la ponctuation du contenu.
 - Historique limité à 20 demandes, message système conservé, suppression des
   anciens tours complets sans séparer leurs échanges d'outils.
 - Cinq cycles d'outils exécutables au maximum par demande ; les appels du
@@ -279,6 +290,75 @@ Elle n'est pas une authentification ni un sandbox ; les raccourcis installés
 sont supposés fiables. De nouveaux outils exigent une politique explicite,
 ils ne sont pas autorisés par leur simple ajout au registre des fonctions.
 
+## Notes locales — validation du 27 octobre
+
+Implémentation sur la branche `feat/local-notes`, sans commit ni push.
+Aucune dépendance ni version Python modifiée. [config.py](src/jarvis/config.py)
+ajoute uniquement le chemin de la base, distinct du répertoire des modèles.
+La base et son dossier sont créés au premier usage, pas à l'import du module.
+
+[notes.py](src/jarvis/tools/notes.py) gère les transactions SQLite et ferme
+explicitement les connexions, y compris en cas d'erreur. Le contenu est stocké
+sans réécriture, avec une date UTC ; la lecture présente les dates en heure
+locale, par identifiant décroissant. Les recherches sont littérales et limitées
+à 200 caractères, les requêtes SQL sont paramétrées. La base n'est pas chiffrée.
+
+[main.py](src/jarvis/main.py) expose `add_note`, `get_recent_notes` et
+`search_notes`, contrôle leurs arguments et prononce leurs résultats réels.
+Le texte lu ne déclenche pas d'écoute de suivi et n'est pas renvoyé au modèle
+pour reformulation. Les erreurs de stockage sont annoncées explicitement.
+Un ajout répété avec le même contenu pendant une demande n'écrit qu'une fois ;
+une nouvelle demande peut volontairement enregistrer une note identique.
+
+L'essai avec Ollama a révélé une déformation du mot « café » dans les arguments
+générés, avant stockage. Pour les commandes usuelles (« Prends une note… »,
+« Note que… », « Ajoute/Enregistre/Crée une note… »), Jarvis extrait donc le
+contenu de la transcription originale. Pour les autres formulations, il exige
+que le texte proposé figure dans la transcription ; sinon il refuse l'ajout
+et indique la formulation recommandée. Cela protège contre une réécriture par
+le modèle, pas contre une erreur de transcription. L'interprétation de
+l'intention reste confiée au modèle local, sans authentification du locuteur.
+
+Commandes exécutées :
+
+```powershell
+uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q
+$env:JARVIS_TEST_LOCAL_MODELS = "1"
+$env:JARVIS_TEST_OLLAMA = "1"
+uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -p test_local_models.py -v
+```
+
+Résultats : **105 tests découverts, 99 réussis et 6 intégrations ignorées** pour
+la suite standard ; **6 intégrations réussies**, en 24,736 s, pour le dernier
+passage avec les modèles réels. Les bases utilisées sont temporaires : aucune
+note de test n'a été ajoutée aux notes personnelles.
+`compileall -q src tests` et `git diff --check` ont réussi ; Pylance ne signale
+aucun diagnostic dans les cinq fichiers Python applicatifs/de test examinés
+([main.py](src/jarvis/main.py), [notes.py](src/jarvis/tools/notes.py) et les
+trois fichiers de tests de ce lot).
+
+- [test_notes.py](tests/test_notes.py) : 11 tests de stockage réel, persistance,
+  ordre, limites, accents Unicode, recherche littérale et erreurs explicites.
+- [test_main.py](tests/test_main.py) : 45 tests au total ; nouveaux cas pour
+  l'exposition des outils, leurs arguments, le texte source, les répétitions,
+  les erreurs de stockage et l'absence de réécriture ou d'écoute supplémentaire.
+- [test_local_models.py](tests/test_local_models.py) : ajout/lecture/recherche
+  avec Ollama réel ; dictée Piper → Whisper → Ollama → SQLite. Whisper a
+  transcrit « Penser » en « Pensez » dans cet essai : c'est bien la transcription
+  qui est conservée. L'arrêt de ce test est simulé par `KeyboardInterrupt`,
+  sans prétendre valider la reconnaissance vocale du mot anglais « exit ».
+  Le test de salutation précédent accepte désormais l'écoute de suivi
+  optionnelle introduite dans le lot antérieur.
+
+Le 27 octobre 2026, l'utilisateur confirme que les notes fonctionnent après
+relancement du programme. Ce retour valide la persistance dans son usage réel ;
+le détail des commandes et le nombre d'essais ne sont pas précisés.
+L'utilisateur confirme également le fonctionnement de la recherche vocale
+le même jour. Les requêtes exactes et le nombre d'essais ne sont pas précisés.
+Aucun test automatique réexécuté pour cette mise à jour documentaire.
+Ni suppression, modification,
+recherche sémantique ou mémorisation automatique ajoutée.
+
 ## Essais matériels rapportés par l'utilisateur
 
 Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :
@@ -322,9 +402,13 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    une application : il n'existe pas d'idempotence persistante.
 6. **Modèles corrompus** : la préparation réutilise les fichiers non vides ;
    pour réparer un fichier corrompu, le déplacer puis relancer la préparation.
-7. **Avant de nouvelles fonctionnalités** : consigner les essais matériels,
-   mesurer la latence complète à froid/à chaud, puis seulement ajuster les
-   seuils ou améliorer le dialogue de clarification des applications ambiguës.
+7. **Notes locales** : fonctionnement après relancement et recherche vocale
+   confirmés par l'utilisateur.
+   Le contenu dépend de Whisper et l'intention du modèle ; privilégier
+   « Prends une note… ». Sauvegarder la base hors de Jarvis si nécessaire ;
+   elle n'est ni chiffrée ni sauvegardée automatiquement.
+8. **Améliorations ultérieures** : consigner les essais matériels et mesurer
+   la latence complète avant d'ajuster les seuils ou d'étendre les outils.
 
 Pas de réécriture, interface graphique, mémoire persistante automatique ou
 nouvel outil sensible ajouté dans cette étape.

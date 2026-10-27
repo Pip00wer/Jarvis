@@ -1,4 +1,8 @@
+from contextlib import closing
 from types import SimpleNamespace
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, Mock, patch
 
@@ -327,9 +331,10 @@ class MainWakeWordTests(TestCase):
         self.client.chat.assert_called_once()
         spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
         self.assertEqual(sum("Voulez-vous" in text for text in spoken), 1)
-        self.assertIn(
-            "Ouverture de « Test » annulée : confirmation absente ou refusée.", spoken,
-        )
+        self.assertTrue(any(
+            text.startswith("Ouverture de « Test » annulée : confirmation absente ou refusée.")
+            for text in spoken
+        ))
         self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 2)
         messages = self.client.chat.call_args.kwargs["messages"]
         self.assertTrue(any(
@@ -471,6 +476,17 @@ class ConfirmationTests(TestCase):
 
 
 class ToolValidationTests(TestCase):
+    def test_explicit_note_commands_preserve_transcribed_text(self):
+        for prefix in (
+            "Prends une note : ", "Note que ", "Ajoute une note, ",
+            "Enregistre une note. ", "Crée une note: ",
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    main_module._note_content(prefix + "Café demain ?", "copie déformée"),
+                    "Café demain ?",
+                )
+
     def test_rejects_malformed_arguments_and_unknown_tools(self):
         for name, arguments in (
             ("unknown", {}), ("open_application", None),
@@ -480,6 +496,14 @@ class ToolValidationTests(TestCase):
             ("open_application", {"app_name": True}),
             ("open_application", {"app_name": "Test", "confirm": True}),
             ("get_current_time", {"extra": 1}),
+            ("add_note", {}), ("add_note", {"content": " "}),
+            ("add_note", {"content": False}),
+            ("add_note", {"content": "a" * 1001}),
+            ("add_note", {"content": "test", "path": r"C:\test.db"}),
+            ("get_recent_notes", {"limit": 100}),
+            ("search_notes", {"query": None}),
+            ("search_notes", {"query": ""}),
+            ("search_notes", {"query": "a" * 201}),
         ):
             with self.subTest(name=name, arguments=arguments):
                 self.assertIsNotNone(main_module._validate_tool_call(name, arguments))
@@ -487,6 +511,146 @@ class ToolValidationTests(TestCase):
     def test_accepts_only_expected_arguments(self):
         self.assertIsNone(main_module._validate_tool_call("open_application", {"app_name": "Test"}))
         self.assertIsNone(main_module._validate_tool_call("get_current_time", {}))
+        self.assertIsNone(main_module._validate_tool_call("add_note", {"content": "a" * 1000}))
+        self.assertIsNone(main_module._validate_tool_call("get_recent_notes", {}))
+        self.assertIsNone(main_module._validate_tool_call("search_notes", {"query": "a" * 200}))
+
+
+class NotesOrchestrationTests(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "notes.sqlite3"
+        self.client = MagicMock()
+        self.client.__enter__.return_value = self.client
+        for patcher in (
+            patch.object(main_module, "_prepare", return_value=self.client),
+            patch.object(main_module.wake_word, "wait_for_wake_word"),
+            patch.object(main_module.tts, "speak", return_value=True),
+            patch.object(main_module.tts, "close"),
+            patch.object(main_module.stt, "record_audio", return_value="audio"),
+            patch.object(main_module.stt, "audio_transcription",
+                         side_effect=["Prends une note : café ?", "exit"]),
+            patch.object(main_module.notes, "NOTES_DB_PATH", self.path),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tool_call(self, name, arguments):
+        return SimpleNamespace(function=SimpleNamespace(name=name, arguments=arguments))
+
+    def respond_with_tools(self, *calls):
+        self.client.chat.return_value = SimpleNamespace(
+            message=SimpleNamespace(content="", tool_calls=list(calls)),
+        )
+
+    def test_add_is_persistent_and_spoken_verbatim_without_confirmation_or_follow_up(self):
+        self.respond_with_tools(self.tool_call("add_note", {"content": "café ?"}))
+        self.assertEqual(main_module.main(), 0)
+        self.client.chat.assert_called_once()
+        main_module.tts.speak.assert_any_call("Note 1 enregistrée : café ?")
+        self.assertIn("café ?", main_module.notes.get_recent_notes())
+        self.assertEqual(main_module.stt.record_audio.call_count, 2)
+        self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 2)
+        tool_names = {function.__name__ for function in self.client.chat.call_args.kwargs["tools"]}
+        self.assertEqual(tool_names, {
+            "open_application", "get_current_time", "add_note", "get_recent_notes", "search_notes",
+        })
+
+    def test_duplicate_add_in_same_request_only_writes_once(self):
+        main_module.stt.audio_transcription.side_effect = ["Prends une note : café", "exit"]
+        self.respond_with_tools(
+            self.tool_call("add_note", {"content": "café"}),
+            self.tool_call("add_note", {"content": "  café  "}),
+        )
+        self.assertEqual(main_module.main(), 0)
+        with closing(sqlite3.connect(self.path)) as connection:
+            count = connection.execute("SELECT count(*) FROM notes").fetchone()[0]
+        self.assertEqual(count, 1)
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertTrue(any("non répétée" in text for text in spoken))
+
+    def test_identical_note_can_be_added_again_in_a_new_request(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Prends une note : café", "Prends une note : café", "exit",
+        ]
+        self.respond_with_tools(self.tool_call("add_note", {"content": "café"}))
+        self.assertEqual(main_module.main(), 0)
+        result = main_module.notes.get_recent_notes()
+        self.assertIn("Note 1,", result)
+        self.assertIn("Note 2,", result)
+        self.assertEqual(self.client.chat.call_count, 2)
+    def test_model_cannot_rewrite_content_after_explicit_note_prefix(self):
+        self.respond_with_tools(self.tool_call("add_note", {"content": "du çáf"}))
+        self.assertEqual(main_module.main(), 0)
+        self.assertIn("café ?", main_module.notes.get_recent_notes())
+        self.assertNotIn("çáf", main_module.notes.get_recent_notes())
+
+    def test_unrecognized_phrasing_requires_content_present_in_transcription(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Peux-tu garder ceci dans mes notes : acheter du café", "exit",
+        ]
+        self.respond_with_tools(self.tool_call("add_note", {"content": "acheter du café"}))
+        self.assertEqual(main_module.main(), 0)
+        self.assertIn("acheter du café", main_module.notes.get_recent_notes())
+
+    def test_invented_content_is_rejected_for_unrecognized_phrasing(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Garde ceci dans mes notes : café", "exit",
+        ]
+        self.respond_with_tools(self.tool_call("add_note", {"content": "acheter une voiture"}))
+        self.assertEqual(main_module.main(), 0)
+        self.assertFalse(self.path.exists())
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertTrue(any("Aucune note enregistrée" in text for text in spoken))
+
+    def test_source_text_above_limit_cannot_be_saved_as_shorter_model_summary(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Prends une note : " + "a" * 1001, "exit",
+        ]
+        self.respond_with_tools(self.tool_call("add_note", {"content": "a"}))
+        self.assertEqual(main_module.main(), 0)
+        self.assertFalse(self.path.exists())
+
+    def test_read_and_search_use_real_storage_without_llm_rewriting(self):
+        main_module.notes.add_note("Penser au café ?")
+        main_module.stt.audio_transcription.side_effect = ["Lis mes notes", "Cherche café", "exit"]
+        self.client.chat.side_effect = [
+            SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
+                self.tool_call("get_recent_notes", {}),
+            ])),
+            SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
+                self.tool_call("search_notes", {"query": "café"}),
+            ])),
+        ]
+        self.assertEqual(main_module.main(), 0)
+        self.assertEqual(self.client.chat.call_count, 2)
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertEqual(sum("Penser au café ?" in text for text in spoken), 2)
+        self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 3)
+
+    def test_invalid_note_arguments_are_reported_without_accessing_storage(self):
+        self.respond_with_tools(self.tool_call("add_note", {"content": ""}))
+        self.assertEqual(main_module.main(), 0)
+        self.assertFalse(self.path.exists())
+        self.client.chat.assert_called_once()
+        main_module.tts.speak.assert_any_call("Erreur : content doit être un texte non vide.")
+
+    def test_database_error_is_spoken_and_never_reported_as_saved(self):
+        self.path.write_bytes(b"corrupted SQLite")
+        self.respond_with_tools(self.tool_call("add_note", {"content": "café"}))
+        self.assertEqual(main_module.main(), 0)
+        self.client.chat.assert_called_once()
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertTrue(any("Erreur pendant l'exécution" in text for text in spoken))
+        self.assertFalse(any("enregistrée" in text for text in spoken))
+
+    def test_general_conversation_does_not_create_database(self):
+        self.client.chat.return_value = SimpleNamespace(
+            message=SimpleNamespace(content="Bonjour.", tool_calls=[]),
+        )
+        self.assertEqual(main_module.main(), 0)
+        self.assertFalse(self.path.exists())
 
 
 class StartupTests(TestCase):

@@ -4,6 +4,7 @@ from pathlib import Path
 
 
 _LOCAL_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+NOTES_DB_PATH = _LOCAL_DATA / "Jarvis" / "notes.sqlite3"
 MODELS_DIR = Path(
     os.environ.get("JARVIS_MODELS_DIR", _LOCAL_DATA / "Jarvis" / "models")
 ).expanduser().resolve()
