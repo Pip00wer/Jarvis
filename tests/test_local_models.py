@@ -92,6 +92,57 @@ class LocalModelsTests(TestCase):
                     with patch.object(main.stt, "record_audio", return_value=audio):
                         self.assertEqual(main._confirm_application("Test"), accepted)
 
+    def test_continuous_capture_keeps_command_with_real_transcription(self):
+        from math import ceil
+        from jarvis import main
+
+        wake_audio = self.synthesize("Salut Jarvis.")
+        command = self.synthesize("Prends une note : acheter du café.")
+        for pause in (0, 1.5):
+            with self.subTest(pause=pause):
+                samples = np.concatenate((
+                    np.zeros(stt.RATE, dtype=np.float32), wake_audio,
+                    np.zeros(int(pause * stt.RATE), dtype=np.float32),
+                    command, np.zeros(5 * stt.RATE, dtype=np.float32),
+                ))
+                pcm = (samples * 32767).astype(np.int16)
+                trigger_block = ceil((stt.RATE + wake_audio.size) / wake_word.CHUNK)
+                block_index = 0
+                position = 0
+                stream = Mock()
+                stream.__enter__ = Mock(return_value=stream)
+                stream.__exit__ = Mock(return_value=False)
+
+                def read(size):
+                    nonlocal position
+                    block = pcm[position:position + size]
+                    self.assertEqual(block.size, size, "Fin du flux avant arrêt de capture")
+                    position += size
+                    return block.reshape(-1, 1), False
+
+                def detect(_model, _audio):
+                    nonlocal block_index
+                    block_index += 1
+                    return block_index == trigger_block
+
+                stream.read.side_effect = read
+                with (
+                    patch.object(wake_word.sd, "InputStream", return_value=stream) as capture,
+                    patch.object(wake_word, "_get_model"),
+                    patch.object(wake_word, "_detect", side_effect=detect),
+                    patch("socket.socket.connect", side_effect=AssertionError("Réseau interdit")),
+                ):
+                    recorded = wake_word.record_command()
+                    transcript = stt.audio_transcription(recorded)
+                capture.assert_called_once()
+                stream.__exit__.assert_called_once()
+                request = main._strip_wake_word(transcript)
+                self.assertNotEqual(request, transcript, transcript)
+                self.assertTrue(request.casefold().startswith("prends une note"), request)
+                self.assertIn("achete", request.casefold())
+                self.assertIn("café", request.casefold())
+                print(f"Capture enchaînée, pause {pause}s : {transcript}")
+
     @skipUnless(
         os.environ.get("JARVIS_TEST_OLLAMA") == "1",
         "Activer aussi JARVIS_TEST_OLLAMA=1 avec Ollama local disponible.",
@@ -122,8 +173,8 @@ class LocalModelsTests(TestCase):
             patch("socket.socket.connect", new=local_connect),
             patch("socket.getaddrinfo", new=local_resolve),
             patch.object(main.sd, "check_input_settings"),
-            patch.object(main.wake_word, "wait_for_wake_word",
-                         side_effect=[None, KeyboardInterrupt]),
+            patch.object(main.wake_word, "record_command",
+                         side_effect=lambda: main.stt.record_audio()),
             patch.object(main.stt, "record_audio") as capture,
             patch.dict(main.available_functions, {
                 "open_application": open_application,
@@ -154,7 +205,8 @@ class LocalModelsTests(TestCase):
             patch.object(main, "_prepare", return_value=ollama.Client(
                 host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
             )),
-            patch.object(main.wake_word, "wait_for_wake_word"),
+            patch.object(main.wake_word, "record_command",
+                         side_effect=lambda: main.stt.record_audio()),
             patch.object(main.stt, "record_audio", side_effect=[
                 self.synthesize("Prends une note. Penser à acheter du café."),
                 KeyboardInterrupt,
@@ -195,7 +247,8 @@ class LocalNotesOllamaTests(TestCase):
                     )
                     with (
                         patch.object(main, "_prepare", return_value=client),
-                        patch.object(main.wake_word, "wait_for_wake_word"),
+                        patch.object(main.wake_word, "record_command",
+                                     side_effect=lambda: main.stt.record_audio()),
                         patch.object(main.stt, "record_audio", return_value="audio"),
                         patch.object(main.stt, "audio_transcription",
                                      side_effect=[request, "exit"]),

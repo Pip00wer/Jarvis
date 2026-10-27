@@ -20,6 +20,8 @@ testées avec Ollama et audio synthétique, fonctionnement après relancement
 et recherche vocale confirmés par l'utilisateur ;
 Qwen3 8B retenu après comparaison locale pour la compréhension ;
 gain wake word 2,5 jugé satisfaisant par l'utilisateur, diagnostic disponible ;
+capture wake word et demande sur un flux continu implémentée et testée
+sur audio synthétique, fonctionnement confirmé par l'utilisateur ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -34,7 +36,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `qwen3:8b`, réflexion désactivée, température zéro, historique en mémoire borné |
 | Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
 | Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
-| Mot d'activation | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, modèle ONNX personnalisé fourni dans le dépôt |
+| Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, tampon circulaire de 3 s, même flux micro jusqu'à la fin de la demande |
 | Diagnostic audio | [diagnose_audio.py](src/jarvis/diagnose_audio.py) | Niveaux dBFS, saturation, scores wake word, gain temporaire, aucune sauvegarde audio |
 | Comparatif LLM | [benchmark_models.py](src/jarvis/benchmark_models.py) | Demandes synthétiques, vérification du routage/arguments, aucun outil exécuté |
 | Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; faster-whisper `small`, CPU `int8`, français, `beam_size=5` |
@@ -54,12 +56,17 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Démarrage : vérification des fichiers non vides, compatibilité des réglages
   microphone, présence d'un modèle Ollama local, chargement des modèles et
   initialisation du mixer avant l'annonce de disponibilité.
-- Cycle : attente de « Salut Jarvis » → « Je vous écoute » → capture →
-  transcription → sortie locale ou Ollama → outils éventuels → réponse vocale.
+- Cycle : attente de « Salut Jarvis » et capture de la demande sur un seul
+  flux micro → transcription et retrait du préfixe → sortie locale ou Ollama →
+  outils éventuels → réponse vocale. Aucune invite TTS entre réveil et demande.
 - Wake word : mono 16 kHz, blocs de 1 280 échantillons, gain d'entrée fixe de 2,5,
   écrêtage sûr avant conversion PCM, seuil 0,5,
   `patience=2` ; réarmement après cinq scores bruts consécutifs `<=0,3`.
-- STT : blocs de 20 ms, pré-buffer de 500 ms, confirmation sur trois blocs,
+- Demande après réveil : tampon circulaire de 3 secondes, fenêtre minimale
+  de 3 secondes après détection avant arrêt pour silence, puis arrêt après
+  1,5 seconde de silence ; 20 secondes maximum, tampon compris.
+- Confirmations et réponses de suivi : blocs de 20 ms, pré-buffer de 500 ms,
+  confirmation sur trois blocs,
   arrêt après 1,5 seconde de silence, attente initiale de 10 secondes d'audio,
   capture maximale de 20 secondes d'audio, pré-buffer compris.
 - Absence de parole ou transcription vide : aucun appel au LLM.
@@ -494,6 +501,83 @@ le maintien du comportement à gain 1 et le réarmement inchangé.
 `compileall -q src tests` et `git diff --check` réussis. Pas de nouvel essai
 au microphone ni de nouvelle intégration LLM pour cette modification audio.
 
+## Demande enchaînée au wake word — 27 octobre
+
+Implémentation sur `feat/continuous-wake-command`, sans nouvelle dépendance.
+[wake_word.py](src/jarvis/voice/wake_word.py) ajoute `record_command()` :
+un flux bloquant à 16 kHz lit des trames de 20 ms, regroupées par 80 ms
+pour le détecteur existant. Les trois dernières secondes sont conservées
+en mémoire ; dès la détection, elles deviennent le début de la capture,
+qui continue sans fermeture ni réouverture du microphone.
+Le gain 2,5 n'est appliqué qu'à l'inférence du wake word, pas au signal
+transmis à Whisper. Seuil, patience et réarmement sont inchangés.
+La fonction de détection est partagée avec l'ancienne attente utilisée
+pour le test direct du wake word.
+
+La fenêtre minimale de 3 secondes après détection permet une courte pause
+avant la demande. L'arrêt survient ensuite après 1,5 seconde de silence,
+ou à 20 secondes d'audio total, pré-buffer compris. Cette fenêtre introduit
+un délai minimal pour les commandes très courtes. L'attente du wake word
+reste sans limite ; une lecture audio bloquée par le pilote n'est pas
+couverte par une échéance murale indépendante.
+
+[main.py](src/jarvis/main.py) utilise cette capture combinée pour une nouvelle
+demande, sans « Je vous écoute ». Les confirmations et réponses de suivi
+gardent la capture précédente. La transcription est débarrassée uniquement
+du préfixe d'activation en tête ; son apparition au milieu d'une note est
+conservée. « Salut Jarvis » seul, une fois retiré, n'appelle aucun modèle
+ni outil et revient en veille. Le flux est fermé avant toute réponse TTS :
+pas d'interruption vocale de Jarvis pendant sa réponse.
+
+L'essai Piper/Whisper a produit les variantes « Salut Jervis » et
+« Salut Jarvie » : elles sont acceptées pour le retrait du préfixe, avec
+« Jarvis » et « Jarvisse », sans suppression floue de mots arbitraires.
+Whisper a aussi transcrit « acheter » en « achetez », ce qui reste une
+limite STT et non une perte du premier mot de la capture.
+Un préfixe autrement mal transcrit ou des paroles antérieures conservées
+dans le tampon peuvent perturber le traitement ; les essais au micro restent
+nécessaires. Le filtre de parole reste inchangé pour isoler cette évolution.
+
+Vérifications réellement exécutées :
+
+```powershell
+uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q
+$env:JARVIS_TEST_LOCAL_MODELS = "1"
+$env:JARVIS_TEST_OLLAMA = "1"
+uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -p test_local_models.py -v
+```
+
+- Suite standard : **137 tests, 130 réussis, 7 intégrations ignorées**.
+- Intégrations réelles : **7 réussies**, en 40,375 s pour le dernier passage.
+- `compileall -q src tests` et `git diff --check` réussis. Pylance ne signale
+  aucune erreur dans l'orchestrateur, la capture et les tests examinés ;
+  uniquement des informations sur des paramètres de callback inutilisés.
+  La syntaxe de la capture est également validée par Pylance.
+- [test_continuous_capture.py](tests/test_continuous_capture.py) : 8 tests
+  vérifiant un seul flux, l'égalité échantillon par échantillon de l'audio
+  conservé, le tampon borné, la pause de deux secondes, le délai de retour,
+  la durée maximale, le gain uniquement pour le détecteur, les débordements,
+  l'interruption et l'échec d'inférence avec fermeture du flux.
+- [test_main.py](tests/test_main.py) : parcours sans deuxième capture ni TTS
+  intermédiaire, wake word seul, préfixes transcrits, conservation du corps
+  d'une note, enregistrement sans préfixe et tests existants adaptés.
+- [test_local_models.py](tests/test_local_models.py) : Piper et Whisper réels,
+  flux synthétique, déclenchement simulé, demandes avec zéro et 1,5 seconde
+  de pause ; premier mot « Prends » et contenu de la demande conservés.
+  Ce test ne mesure pas la sensibilité du modèle wake word à la voix réelle.
+  Les six intégrations précédentes restent réussies.
+
+À valider par l'utilisateur : « Salut Jarvis, quelle heure est-il ? »,
+note enchaînée, courte pause après le réveil, réveil seul, sortie et
+confirmation d'ouverture sans changement de la politique des outils.
+
+Après essai, le 27 octobre 2026, l'utilisateur indique « ça fonctionne du
+tonnerre ». Ce retour confirme le fonctionnement de la capture enchaînée
+dans son usage réel ; les scénarios exacts, le nombre d'essais et leur durée
+ne sont pas précisés. Les cas particuliers ci-dessus ne sont donc pas tous
+considérés comme validés individuellement. Aucun test automatique relancé
+pour cette mise à jour documentaire et la publication du lot.
+
 ## Essais matériels rapportés par l'utilisateur
 
 Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :
@@ -521,11 +605,11 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
 2. **Choix de la voix** : Siwis est une voix initiale ; valider son rendu
    subjectif et la prononciation des noms propres avant choix définitif.
    Vérifier les licences et attributions avant redistribution.
-3. **Transitions audio** : le microphone wake word ferme avant l'invite,
-   le STT ouvre après ; une commande prononcée trop tôt peut être perdue.
+3. **Capture enchaînée** : flux unique testé sur audio synthétique et
+   fonctionnement confirmé par l'utilisateur. Compléter les essais de pauses courtes, premières
+   syllabes et le réveil seul. Une pause trop longue exige une nouvelle
+   activation ; le filtre de parole peut encore rejeter une voix faible.
    Le contexte du modèle wake word n'est pas alimenté pendant la réponse.
-   Réveils manqués à volume normal signalés : exécuter le nouveau diagnostic
-   avant de changer le gain, le seuil ou la patience.
 4. **Défaillances physiques et délais** : tester périphérique absent ou
    déconnecté, sortie indisponible, Ollama réellement arrêté et modèle absent.
    Les limites STT comptent l'audio reçu, pas une échéance murale indépendante
