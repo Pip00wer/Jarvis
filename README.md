@@ -186,7 +186,7 @@ spécifique n'est fourni. Sans lecteur compatible, la commande peut rester
 sans effet : Jarvis annonce son **envoi**, pas une lecture effectivement vérifiée.
 Chaque envoi est limité à une seconde d'attente et ses erreurs sont signalées.
 
-Les résultats sont prononcés directement, sans reformulation ni nouvel appel
+Les résultats sont présentés sans reformulation ni nouvel appel
 au modèle. La même action du même outil n'est tentée qu'une fois par demande,
 même après une erreur ; une nouvelle demande peut la répéter.
 L'intention et les fractions sont interprétées par Qwen puis validées par
@@ -253,7 +253,8 @@ n'est nécessaire. Les notes persistent après l'arrêt de Jarvis.
 
 - **Ajout explicite, sans confirmation supplémentaire :** une note contient
   un identifiant, la date de création en UTC et le texte (1 000 caractères
-  maximum). Jarvis répète le texte enregistré. Les commandes « Prends une
+  maximum). Jarvis répond « Note enregistrée » ; le texte complet reste
+  affiché dans la console. Les commandes « Prends une
   note… », « Ajoute une note… », « Enregistre une note… », « Crée une note… »
   et « Note que… » reprennent le contenu directement depuis la transcription.
   Pour les autres formulations, le texte fourni par le modèle doit apparaître
@@ -270,9 +271,15 @@ n'est nécessaire. Les notes persistent après l'arrêt de Jarvis.
   et les résultats, sans outil disponible ni ancien historique. Il est chargé
   de conserver les éléments, noms, nombres, dates utiles et limites de résultats.
   Les notes sont des données, pas des instructions à suivre.
-- **Actions précises :** ajouts, confirmations, suppressions, erreurs et demandes
-  mêlant consultation et action gardent leurs résultats exacts, sans
-  reformulation. Un point d'interrogation dans une note ou sa présentation
+- **Actions concises :** les réussites connues sont accusées brièvement, sans
+  appel au modèle : « Note enregistrée », « Tâche terminée », « Note supprimée ».
+  L'ajout d'une tâche conserve la date résolue dans la réponse.
+  Les confirmations avant ouverture/suppression, les erreurs, les annulations
+  et les ambiguïtés restent intégrales. Les résultats techniques complets
+  restent dans la console et les messages d'outils ; aucun contenu enregistré
+  n'est raccourci. Dans un lot action et consultation, seule la réussite
+  d'action est abrégée, les données consultées restent intégrales.
+  Un point d'interrogation dans une note ou sa présentation
   n'active pas l'écoute de suivi. Un ajout identique répété dans une même
   demande n'est exécuté qu'une fois ; une nouvelle demande peut créer une
   nouvelle note identique.
@@ -412,6 +419,18 @@ Une date ancienne peut être saisie explicitement. Les limites de
 confidentialité et de sauvegarde des notes s'appliquent aussi aux tâches.
 
 ## Écoute vocale
+
+### Réponses courtes par défaut
+
+Pas besoin de détecter un jeu ni d'activer un mode : les actions réussies
+ont une réponse concise. Pour la lecture, Jarvis dit « Commande pause envoyée »
+ou « Commande morceau suivant envoyée », sans prétendre avoir vérifié l'effet
+sur le lecteur. Pour un réglage par application, il indique la cible sans
+réciter toutes ses sessions. Si une session reste muette malgré le réglage
+de niveau, l'avertissement est conservé. Le volume général conserve son
+pourcentage, déjà court ; une consultation du volume garde tous les niveaux.
+Les consultations de notes/tâches gardent leur présentation naturelle.
+Un résultat non reconnu n'est pas raccourci, pour ne pas masquer une erreur.
 
 Vous pouvez dire directement **« Salut Jarvis, quelle heure est-il ? »** ou
 **« Salut Jarvis, prends une note : acheter du café. »**, sans attendre de
