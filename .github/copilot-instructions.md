@@ -60,3 +60,5 @@ Vérifie les fichiers réels avant de supposer qu'une bibliothèque, une fonctio
 3. Les tests et vérifications réellement effectués.
 4. Les éventuels problèmes restants.
 5. Les prochaines étapes recommandées, s'il y en a.
+
+À la fin de chaque tâche importante, mets à jour PROJECT_STATUS.md afin qu'il reflète l'état réel du projet, les tests effectués, les limitations restantes et les prochaines étapes. Ne modifie pas ce fichier pour de simples changements mineurs sans impact sur l'état du projet
