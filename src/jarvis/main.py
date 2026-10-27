@@ -359,7 +359,7 @@ def _check_local_model(model: str) -> None:
 
 def _prepare() -> ollama.Client:
     require_files((
-        PIPER_MODEL, PIPER_CONFIG, wake_word.WAKEWORD_PATH,
+        PIPER_MODEL, PIPER_CONFIG, *wake_word.WAKEWORD_PATHS,
         *(WHISPER_MODEL / name for name in WHISPER_FILES),
     ))
     sd.check_input_settings(channels=1, dtype="int16", samplerate=stt.RATE)
@@ -380,7 +380,7 @@ def _say(text: str) -> None:
 
 def _strip_wake_word(transcript: str) -> str:
     return re.sub(
-        r"^\s*salut[\s,;:!?.…-]+(?:jarvis(?:se)?|jervis|jarvie)\b[\s,;:!?.…-]*",
+        r"^\s*(?:salut[\s,;:!?.…-]+)?(?:jarvis(?:se)?|jervis|jarvie)\b[\s,;:!?.…-]*",
         "", transcript, count=1, flags=re.IGNORECASE,
     ).strip()
 

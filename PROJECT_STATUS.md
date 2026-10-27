@@ -921,6 +921,76 @@ Chrome. Le fonctionnement pendant une partie de jeu reste à essayer.
 L'utilisateur autorise la publication du lot multimédia et de sa correction
 sur la branche feat/windows-media-controls.
 
+## Deux mots d'activation — 27 octobre 2026
+
+L'utilisateur a ajouté un modèle pour dire simplement « Jarvis », en
+complément de « Salut Jarvis ». Les deux fichiers sont désormais chargés
+explicitement par OpenWakeWord depuis src/jarvis/ww_models :
+- Salut_Jarvisse_20260601_005854.onnx ;
+- jarvisse_rung3_quarter_20260916_004416.onnx.
+
+Chaque modèle conserve une patience de deux fenêtres et un seuil de 0,5,
+sur le même flux micro avec gain 2,5. Le maximum des prédictions filtrées
+déclenche un verrou commun : aucune double activation si les deux modèles
+réagissent. Le réarmement exige cinq fenêtres avec les deux scores bruts
+au plus à 0,3. La capture continue de la commande est conservée.
+Les deux fichiers sont vérifiés avant le démarrage, sans secours silencieux
+vers un seul modèle en cas d'absence. Le diagnostic utilise la même logique
+et affiche le maximum des deux scores bruts.
+
+Le nettoyage de transcription accepte « Jarvis » seul et « Salut Jarvis »,
+avec les variantes déjà reconnues, uniquement en tête de phrase. Un mot
+d'activation isolé revient en veille sans appel au LLM.
+
+Validation réellement exécutée :
+- Suite standard : **209 tests, 196 réussis, 13 intégrations ignorées**.
+- Suite locale complète avec JARVIS_TEST_LOCAL_MODELS=1 et
+  JARVIS_TEST_OLLAMA=1 : **13 tests réussis** ; chargement et inférence réels
+  des deux ONNX sur du silence, sans connexion réseau pour ce test.
+- Tests du déclenchement par chacun, des activations simultanées, du
+  réarmement commun, des chemins transmis, du fichier manquant, des préfixes
+  et du diagnostic ; capture continue et régressions existantes conservées.
+- Compilation compileall et git diff --check réussis.
+
+Limites : essais au microphone des deux expressions et mesure des faux
+réveils à effectuer par l'utilisateur ; la réussite du chargement ne prouve
+pas la qualité de détection. Aucune modification de voix ni de dépendances.
+L'utilisateur autorise ensuite
+la publication du lot ; le nouveau modèle est inclus pour reproduire cette
+configuration sur une autre machine.
+
+## Lecture multimédia : accès refusé à la fenêtre active — 27 octobre 2026
+
+L'utilisateur fournit un appel correct à control_playback(action=pause),
+suivi de l'erreur Windows 5 de SendMessageTimeout. La cause exacte des
+droits de la fenêtre n'est pas mesurée ; une fenêtre élevée est notamment
+susceptible de bloquer cet envoi. Ce problème est distinct du routage Qwen.
+
+Après ce refus uniquement, l'outil signale le blocage puis adresse la même
+commande au shell Windows obtenu par GetShellWindow via ctypes. Aucun
+changement de droits, broadcast, remplacement de pause par une bascule,
+ni lancement d'application. Le shell identique à la cible refusée ou
+indisponible produit une erreur explicite. Un échec du shell remonte sans
+troisième envoi. Les timeouts et autres erreurs ne sont jamais réessayés,
+pour éviter une action doublée. Chaque envoi conserve le timeout d'une seconde.
+
+Validation réellement exécutée :
+- 30 tests du module multimédia réussis, avec refus Windows 5 pour chacune
+  des cinq actions, échec/absence du shell et timeout sans nouvel envoi.
+- Suite standard : **212 tests, 199 réussis, 13 intégrations ignorées**.
+- Intégrations locales audio/API : **6 réussies, 7 ignorées** (Qwen non
+  réexécuté pour ce changement limité au transport Windows).
+- Fenêtre native privée : refus initial simulé, puis vrai SendMessageTimeout
+  vers la fenêtre privée pour pause et suivant ; réception des codes 47
+  et 11 vérifiée. Le handle réel du shell est vérifié sans lui envoyer
+  de commande ni toucher à un lecteur personnel.
+- Compilation compileall et git diff --check réussis.
+
+Après correction, l'utilisateur rapporte un résultat positif et autorise
+la publication le 27 octobre 2026. Le contexte exact de son essai (fenêtre
+active et droits) n'est pas précisé. Le lot des deux mots d'activation et
+du correctif multimédia est préparé sur feat/dual-wake-words-media-fix.
+
 ## Essais matériels rapportés par l'utilisateur
 
 Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :

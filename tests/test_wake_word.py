@@ -2,7 +2,7 @@ from collections import defaultdict, deque
 from contextlib import redirect_stdout
 from io import StringIO
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
@@ -18,6 +18,69 @@ class WakeWordGateTests(TestCase):
         self.assertFalse(self.gate.update(0.0, 0.8))
         self.assertFalse(self.gate.update(0.0, 0.1))
         self.assertTrue(self.gate.armed)
+
+    def test_either_model_can_trigger_the_shared_gate(self):
+        for selected in wake_word.MODEL_NAMES:
+            with self.subTest(model=selected):
+                wake_word._wake_word_gate.reset()
+                model = MagicMock()
+                model.predict.return_value = {
+                    name: 0.8 if name == selected else 0.0
+                    for name in wake_word.MODEL_NAMES
+                }
+                model.prediction_buffer = {
+                    name: [score] for name, score in model.predict.return_value.items()
+                }
+                self.assertTrue(wake_word._detect(model, np.zeros(1280, dtype=np.int16)))
+                self.assertFalse(wake_word._detect(model, np.zeros(1280, dtype=np.int16)))
+
+    def test_both_models_must_be_quiet_before_rearming(self):
+        model = MagicMock()
+        audio = np.zeros(1280, dtype=np.int16)
+
+        def scores(first, second):
+            model.predict.return_value = dict(zip(wake_word.MODEL_NAMES, (first, second)))
+            model.prediction_buffer = {
+                name: [score] for name, score in model.predict.return_value.items()
+            }
+
+        scores(0.8, 0.8)
+        self.assertTrue(wake_word._detect(model, audio))
+        scores(0.0, 0.8)
+        for _ in range(wake_word.RELEASE_FRAMES + 1):
+            self.assertFalse(wake_word._detect(model, audio))
+        self.assertFalse(wake_word._wake_word_gate.armed)
+        scores(0.0, 0.0)
+        for _ in range(wake_word.RELEASE_FRAMES):
+            self.assertFalse(wake_word._detect(model, audio))
+        self.assertTrue(wake_word._wake_word_gate.armed)
+        scores(0.0, 0.8)
+        self.assertTrue(wake_word._detect(model, audio))
+
+    def test_loading_requires_both_models_and_passes_both_paths(self):
+        with (
+            patch.object(wake_word, "_model", None),
+            patch("openwakeword.model.Model") as loader,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertIs(wake_word._get_model(), loader.return_value)
+            self.assertIs(wake_word._get_model(), loader.return_value)
+            loader.assert_called_once_with(
+                wakeword_model_paths=[str(path) for path in wake_word.WAKEWORD_PATHS],
+            )
+
+    def test_missing_second_model_fails_before_loading(self):
+        with (
+            patch.object(wake_word, "_model", None),
+            patch.object(wake_word, "WAKEWORD_PATHS", (
+                wake_word.WAKEWORD_PATHS[0],
+                wake_word.BASE_DIR / "ww_models" / "missing-test-model.onnx",
+            )),
+            patch("openwakeword.model.Model") as loader,
+            self.assertRaises(FileNotFoundError),
+        ):
+            wake_word._get_model()
+        loader.assert_not_called()
 
     def test_held_high_score_triggers_only_once(self):
         self.assertTrue(self.gate.update(0.8, 0.8))
@@ -53,24 +116,27 @@ class WakeWordGateTests(TestCase):
             )
             self.assertEqual(
                 patience,
-                {wake_word.MODEL_NAME: wake_word.DETECTION_PATIENCE},
+                {name: wake_word.DETECTION_PATIENCE for name in wake_word.MODEL_NAMES},
             )
             self.assertEqual(
                 threshold,
-                {wake_word.MODEL_NAME: wake_word.THRESHOLD},
+                {name: wake_word.THRESHOLD for name in wake_word.MODEL_NAMES},
             )
             score = next(scores)
-            model_scores = model.prediction_buffer[wake_word.MODEL_NAME]
+            name = wake_word.MODEL_NAMES[0]
+            model_scores = model.prediction_buffer[name]
             model_scores.append(score)
-            recent_scores = list(model_scores)[-patience[wake_word.MODEL_NAME]:]
-            if len(recent_scores) == patience[wake_word.MODEL_NAME] and all(
-                value >= threshold[wake_word.MODEL_NAME]
+            recent_scores = list(model_scores)[-patience[name]:]
+            if len(recent_scores) == patience[name] and all(
+                value >= threshold[name]
                 for value in recent_scores
             ):
                 prediction_score = score
             else:
                 prediction_score = 0.0
-            return {wake_word.MODEL_NAME: prediction_score}
+            other_name = wake_word.MODEL_NAMES[1]
+            model.prediction_buffer[other_name].append(0.0)
+            return {name: prediction_score, other_name: 0.0}
 
         model.predict = predict
         stream = {}

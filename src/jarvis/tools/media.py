@@ -8,6 +8,7 @@ from pathlib import PureWindowsPath
 from uuid import UUID
 
 import pythoncom
+import pywintypes
 import win32con
 import win32gui
 
@@ -296,6 +297,16 @@ def control_app_volume(app_name: str, action: str, value: float = 10) -> str:
         return f"{selected[0].executable}, {len(selected)} session(s). " + " ".join(results)
 
 
+def _shell_window() -> int:
+    get_shell = ctypes.WinDLL("user32", use_last_error=True).GetShellWindow
+    get_shell.argtypes = []
+    get_shell.restype = wintypes.HWND
+    window = get_shell()
+    if not window:
+        raise RuntimeError("Shell Windows indisponible pour la commande multimédia.")
+    return window
+
+
 def control_playback(action: str) -> str:
     """
     Envoie une commande multimédia Windows au lecteur géré par Windows, sans confirmation.
@@ -312,10 +323,23 @@ def control_playback(action: str) -> str:
     if not window:
         raise RuntimeError("Aucune fenêtre disponible pour transmettre la commande multimédia.")
     # Les commandes non traitées remontent au shell Windows via DefWindowProc.
-    win32gui.SendMessageTimeout(
-        window, 0x0319, window, PLAYBACK_COMMANDS[action] << 16,
-        win32con.SMTO_ABORTIFHUNG, 1000,
-    )
+    try:
+        win32gui.SendMessageTimeout(
+            window, 0x0319, window, PLAYBACK_COMMANDS[action] << 16,
+            win32con.SMTO_ABORTIFHUNG, 1000,
+        )
+    except pywintypes.error as error:
+        if error.winerror != 5:
+            raise
+        # Un refus d'accès garantit que la première cible n'a pas reçu le message.
+        print("Commande multimédia bloquée par la fenêtre active ; envoi au shell Windows.")
+        shell = _shell_window()
+        if shell == window:
+            raise RuntimeError("Accès refusé au shell Windows ; commande non envoyée.") from error
+        win32gui.SendMessageTimeout(
+            shell, 0x0319, shell, PLAYBACK_COMMANDS[action] << 16,
+            win32con.SMTO_ABORTIFHUNG, 1000,
+        )
     labels = {
         "play": "reprise", "pause": "pause", "play_pause": "lecture/pause",
         "next": "morceau suivant", "previous": "morceau précédent",

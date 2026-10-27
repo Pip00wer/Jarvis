@@ -75,6 +75,24 @@ class LocalModelsTests(TestCase):
                 for action in ("play", "pause", "play_pause", "next", "previous"):
                     self.assertIn("envoyée", media.control_playback(action))
             self.assertEqual(received, [46, 47, 14, 11, 12])
+            self.assertTrue(win32gui.IsWindow(media._shell_window()))
+            native_send = win32gui.SendMessageTimeout
+
+            def send_with_access_denied(target, *arguments):
+                if target == -1:
+                    raise media.pywintypes.error(5, "SendMessageTimeout", "Access denied")
+                self.assertEqual(target, window)
+                return native_send(target, *arguments)
+
+            with (
+                patch.object(media.win32gui, "GetForegroundWindow", return_value=-1),
+                patch.object(media, "_shell_window", return_value=window),
+                patch.object(media.win32gui, "SendMessageTimeout",
+                             side_effect=send_with_access_denied),
+            ):
+                self.assertIn("envoyée", media.control_playback("pause"))
+                self.assertIn("envoyée", media.control_playback("next"))
+            self.assertEqual(received, [46, 47, 14, 11, 12, 47, 11])
         finally:
             if window is not None:
                 win32gui.DestroyWindow(window)
@@ -117,7 +135,7 @@ class LocalModelsTests(TestCase):
             self.assertIn("internet", text.lower())
             model = wake_word._get_model()
             result = model.predict(np.zeros(wake_word.CHUNK, dtype=np.int16))
-            self.assertIn(wake_word.MODEL_NAME, result)
+            self.assertEqual(set(result), set(wake_word.MODEL_NAMES))
             print(
                 f"Modèles réels hors réseau : chargement Piper {loaded - start:.2f}s, "
                 f"synthèse {synthesized - loaded:.2f}s ; transcription : {text}"

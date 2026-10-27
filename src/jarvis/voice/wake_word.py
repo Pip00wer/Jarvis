@@ -30,12 +30,11 @@ COMMAND_PAUSE_SECONDS = 3
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 
-WAKEWORD_PATH = (
-    BASE_DIR
-    / "ww_models"
-    / "Salut_Jarvisse_20260601_005854.onnx"
+WAKEWORD_PATHS = (
+    BASE_DIR / "ww_models" / "Salut_Jarvisse_20260601_005854.onnx",
+    BASE_DIR / "ww_models" / "jarvisse_rung3_quarter_20260916_004416.onnx",
 )
-MODEL_NAME = WAKEWORD_PATH.stem
+MODEL_NAMES = tuple(path.stem for path in WAKEWORD_PATHS)
 
 
 class WakeWordGate:
@@ -86,26 +85,33 @@ def _get_model():
     global _model
 
     if _model is None:
-        if not WAKEWORD_PATH.exists():
-            raise FileNotFoundError(
-                f"Modèle wake word introuvable : {WAKEWORD_PATH}"
-            )
+        for path in WAKEWORD_PATHS:
+            if not path.is_file() or path.stat().st_size == 0:
+                raise FileNotFoundError(
+                    f"Modèle wake word absent ou vide : {path}"
+                )
 
         from openwakeword.model import Model
 
-        _model = Model(wakeword_model_paths=[str(WAKEWORD_PATH)])
-        print("Modèle wake word chargé !")
+        _model = Model(wakeword_model_paths=[str(path) for path in WAKEWORD_PATHS])
+        print("Modèles wake word chargés : Salut Jarvis et Jarvis !")
 
     return _model
 
 
-def _detect(model, audio: NDArray[np.int16]) -> bool:
+def prediction_scores(model, audio: NDArray[np.int16]) -> tuple[float, float]:
     prediction = model.predict(
-        audio, patience={MODEL_NAME: DETECTION_PATIENCE},
-        threshold={MODEL_NAME: THRESHOLD},
+        audio, patience={name: DETECTION_PATIENCE for name in MODEL_NAMES},
+        threshold={name: THRESHOLD for name in MODEL_NAMES},
     )
-    raw_score = model.prediction_buffer[MODEL_NAME][-1]
-    return _wake_word_gate.update(prediction[MODEL_NAME], raw_score)
+    return (
+        max(float(prediction[name]) for name in MODEL_NAMES),
+        max(float(model.prediction_buffer[name][-1]) for name in MODEL_NAMES),
+    )
+
+
+def _detect(model, audio: NDArray[np.int16]) -> bool:
+    return _wake_word_gate.update(*prediction_scores(model, audio))
 
 
 def record_command() -> NDArray[np.float32]:
@@ -118,7 +124,7 @@ def record_command() -> NDArray[np.float32]:
     frames = []
     detected = False
     after_wake = silence_frames = 0
-    print('\n🎙️ En attente de "Salut Jarvis" suivi de votre demande...')
+    print('\n🎙️ En attente de "Jarvis" ou "Salut Jarvis" suivi de votre demande...')
     with sd.InputStream(
         samplerate=RATE, channels=1, dtype="int16", blocksize=stt.CHUNK,
     ) as stream:
@@ -170,7 +176,7 @@ def wait_for_wake_word():
     wake_word_model = _get_model()
 
     print()
-    print('🎙️ En attente de "Salut Jarvis"...')
+    print('🎙️ En attente de "Jarvis" ou "Salut Jarvis"...')
 
     def callback(indata, _frames, _time_info, status):
 
@@ -188,7 +194,7 @@ def wait_for_wake_word():
             if _detect(wake_word_model, audio):
                 print()
                 print("================================")
-                print("⚡ SALUT JARVIS DÉTECTÉ !")
+                print("⚡ JARVIS DÉTECTÉ !")
                 print("================================")
                 print()
 

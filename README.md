@@ -32,7 +32,7 @@ la même variable avant **la préparation et le lancement** :
 $env:JARVIS_MODELS_DIR = "D:\Jarvis\models"
 ```
 
-Le wake word personnalisé est fourni dans
+Les deux modèles personnalisés (« Salut Jarvis » et « Jarvis ») sont chargés depuis
 [src/jarvis/ww_models](src/jarvis/ww_models/). Les modèles de prétraitement
 OpenWakeWord sont fournis avec sa dépendance.
 
@@ -170,6 +170,11 @@ Jarvis ne désactive pas automatiquement le mode muet pour parler.
 
 La lecture utilise les commandes multimédias Windows `WM_APPCOMMAND`,
 transmises à la fenêtre au premier plan puis au shell si elle ne les traite pas.
+Si Windows refuse l'envoi à la fenêtre active (erreur 5, par exemple avec
+une application élevée), Jarvis signale le refus dans la console puis
+transmet la même commande directement au shell Windows, sans élévation
+de ses droits. Un timeout ou une autre erreur ne déclenche aucun nouvel
+envoi, car la première commande pourrait déjà avoir été reçue.
 Il n'est pas nécessaire de préciser un lecteur ni son état de lecture :
 Jarvis envoie la commande demandée sans supposer qu'aucune musique ne joue.
 Nommer YouTube Music dans Chrome ne sélectionne pas cet onglet : le routage
@@ -179,7 +184,7 @@ Le lecteur doit les prendre en charge ; leur routage dépend des applications
 ouvertes. Aucun lancement de lecteur, choix de morceau ou intégration Spotify
 spécifique n'est fourni. Sans lecteur compatible, la commande peut rester
 sans effet : Jarvis annonce son **envoi**, pas une lecture effectivement vérifiée.
-L'envoi est limité à une seconde d'attente et ses erreurs sont signalées.
+Chaque envoi est limité à une seconde d'attente et ses erreurs sont signalées.
 
 Les résultats sont prononcés directement, sans reformulation ni nouvel appel
 au modèle. La même action du même outil n'est tentée qu'une fois par demande,
@@ -361,6 +366,14 @@ confidentialité et de sauvegarde des notes s'appliquent aussi aux tâches.
 Vous pouvez dire directement **« Salut Jarvis, quelle heure est-il ? »** ou
 **« Salut Jarvis, prends une note : acheter du café. »**, sans attendre de
 réponse intermédiaire. L'invite parlée « Je vous écoute » est supprimée.
+Vous pouvez aussi dire simplement **« Jarvis, baisse le son. »** :
+les deux modèles écoutent le même flux, avec un seuil de 0,5 et une patience
+de deux fenêtres chacun. Un verrou commun empêche une double activation ;
+il se réarme après cinq fenêtres où les deux scores bruts sont au plus à 0,3.
+Les deux fichiers ONNX sont obligatoires au démarrage. Accepter deux modèles
+peut augmenter les faux réveils : leur fiabilité doit être vérifiée au micro.
+Le diagnostic audio utilise le même verrou commun et affiche le maximum
+des scores bruts des deux modèles, pas un score séparé par modèle.
 
 Un seul flux micro couvre le wake word et la demande. Les trois dernières
 secondes sont conservées dans un tampon circulaire en mémoire ; à la
@@ -374,7 +387,7 @@ termine la capture ; elle reste limitée à 20 secondes, tampon compris.
 Commencer la demande avant la fin de cette fenêtre, sans attendre une invite.
 Cette fenêtre peut aussi ajouter un délai aux commandes très courtes.
 
-Whisper transcrit l'ensemble. Le préfixe « Salut Jarvis » est retiré uniquement
+Whisper transcrit l'ensemble. Le préfixe « Salut Jarvis » ou « Jarvis » est retiré uniquement
 en tête du texte, avec les variantes observées « Jarvisse », « Jervis » et
 « Jarvie ». Une transcription contenant seulement ce préfixe revient en veille
 sans appel au modèle. Une variante non reconnue ou des paroles précédant le
@@ -448,7 +461,7 @@ uv run --offline --no-sync python -m jarvis.diagnose_audio --list-devices
 uv run --offline --no-sync python -m jarvis.diagnose_audio --duration 30
 ```
 
-Le diagnostic utilise le modèle wake word local, son seuil actuel de 0,5 et
+Le diagnostic utilise les deux modèles wake word locaux, leur seuil actuel de 0,5 et
 sa patience de deux fenêtres. Aucun audio n'est sauvegardé et aucun modèle
 de langage n'est appelé. Pendant les cinq premières secondes, rester
 silencieux ; dire ensuite « Salut Jarvis » cinq fois à volume normal, en

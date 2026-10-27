@@ -494,6 +494,7 @@ class ToolValidationTests(TestCase):
         for prefix in (
             "Salut Jarvis, ", " SALUT JARVIS ! ", "Salut, Jarvisse. ",
             "Salut Jervis! ", "Salut Jarvie! ",
+            "Jarvis, ", "JARVIS ! ", "Jarvisse. ", "Jervis! ", "Jarvie, ",
         ):
             with self.subTest(prefix=prefix):
                 self.assertEqual(
@@ -501,6 +502,8 @@ class ToolValidationTests(TestCase):
                     "Note que Salut Jarvis est une phrase.",
                 )
         self.assertEqual(main_module._strip_wake_word("Salut Jarvis."), "")
+        self.assertEqual(main_module._strip_wake_word("Jarvis."), "")
+        self.assertEqual(main_module._strip_wake_word("Jarvison."), "Jarvison.")
         self.assertEqual(main_module._strip_wake_word("Explique Salut Jarvis."), "Explique Salut Jarvis.")
         self.assertEqual(main_module._strip_wake_word("Salut Jarvison."), "Salut Jarvison.")
 
