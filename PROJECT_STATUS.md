@@ -24,6 +24,8 @@ capture wake word et demande sur un flux continu implémentée et testée
 sur audio synthétique, fonctionnement confirmé par l'utilisateur ;
 tâches datées et suppression confirmée des notes/tâches implémentées,
 essais au microphone encore à effectuer ;
+achèvement sans confirmation d'une tâche unique et historique séparé
+implémentés et testés, fonctionnement confirmé par l'utilisateur ;
 contrôles multimédias Windows et volume par application implémentés ;
 retour utilisateur positif sur les commandes générales, réglages par application
 à essayer au microphone ;
@@ -118,7 +120,9 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   exacts. La ponctuation du contenu ou du résumé n'active pas l'écoute de suivi.
 - Tâches : date prévue locale et création UTC, table distincte dans la même
   base, sans conversion des notes existantes. Aujourd'hui et retards sont
-  lus séparément ; liste générale paginée. Aucun rappel ni statut terminé.
+  lus séparément ; liste générale paginée des tâches restant à faire.
+  Achèvement sans confirmation après résolution unique ; historique des
+  tâches terminées séparé et paginé. Aucun rappel automatique.
 - Suppression d'une note ou tâche : correspondance unique par numéro ou
   extrait littéral sans casse/accents, relecture et confirmation vocale
   obligatoire. Pas de suppression groupée ; ambiguïté refusée. La base
@@ -990,6 +994,153 @@ Après correction, l'utilisateur rapporte un résultat positif et autorise
 la publication le 27 octobre 2026. Le contexte exact de son essai (fenêtre
 active et droits) n'est pas précisé. Le lot des deux mots d'activation et
 du correctif multimédia est préparé sur feat/dual-wake-words-media-fix.
+
+## Comparaison de voix locales — 27 octobre 2026
+
+Avec l'accord de l'utilisateur, trois modèles Piper supplémentaires ont
+été téléchargés dans le répertoire local des modèles, sans dépendance
+supplémentaire : fr_FR-tom-medium, fr_FR-gilles-low, fr_FR-upmc-medium.
+Après essai de Tom puis Jessica, l'utilisateur conserve la voix d'origine
+fr_FR-siwis-medium. Les adaptations de code, tests et README introduites
+pour ces essais sont retirées : retour exact à leur état versionné.
+Les modèles téléchargés et extraits comparatifs restent locaux, non utilisés
+par Jarvis et non ajoutés au dépôt. Aucun commit ni push.
+Après nettoyage : 212 tests standard (199 réussis, 13 ignorés), puis
+6 intégrations locales réussies (7 ignorées, Ollama non activé).
+git diff --check réussi ; seul ce bilan documentaire reste modifié.
+
+## Tâches terminées — 27 octobre 2026
+
+Première étape du lot convenu : tâches terminées, puis dates orales,
+réponses discrètes et lancement pratique Windows, une étape à la fois.
+Seule la première étape est implémentée ici.
+
+Choix utilisateur : pas de confirmation si une seule tâche correspond ;
+ambiguïté résolue par une question ; conservation des tâches terminées,
+masquées des listes à faire et consultables sur demande.
+
+- Ajout de completed_at nullable dans la table tasks existante, migration
+  automatique conservant notes, identifiants, contenus et échéances.
+  Les anciennes tâches restent à faire ; les nouvelles aussi par défaut.
+- complete_task sélectionne par numéro ou extrait sans casse/accents.
+  La résolution et la mise à jour sont dans une transaction verrouillée,
+  sans attente de parole pendant le verrou. Un numéro déjà terminé ne
+  modifie pas son horodatage UTC. Aucun effacement ni achèvement groupé.
+- Plusieurs correspondances : jusqu'à cinq choix numérotés et datés,
+  annonce des choix supplémentaires, puis écoute du numéro sans wake word.
+  Pas de modification avant une sélection unique.
+- get_today_tasks, get_tasks et get_tasks_for_date excluent les tâches faites,
+  avant leur tri et pagination. get_completed_tasks présente cinq tâches
+  par page, par achèvement décroissant, avec échéance et date locale de fin.
+  La consultation utilise la présentation naturelle existante.
+- Registry, outils Ollama, validation stricte, provenance du sélecteur
+  depuis la demande, prévention des répétitions et consignes adaptés.
+  Les actions gardent leur résultat direct. Une suppression reste confirmée,
+  et refuse une version dont le statut a changé pendant la confirmation.
+
+Validation réellement exécutée :
+- Suite standard : **224 tests, 209 réussis, 15 intégrations ignorées**.
+- Suite locale complète avec JARVIS_TEST_LOCAL_MODELS=1 et
+  JARVIS_TEST_OLLAMA=1 : **15 intégrations réussies**.
+- Migration d'une ancienne table, conservation des données, persistance,
+  masquage de toutes les vues à faire, pagination indépendante, répétition,
+  ambiguïté et suppression confirmée d'une tâche terminée testés en base temporaire.
+- Qwen réel : déclaration faite, numéro explicite, historique et suite,
+  négation, projet, hypothèse, explication, clarification ambiguë par numéro.
+  Tests de régression existants, dont multimédia, exécutés aussi. L'ajout
+  des outils avait perturbé des routes existantes ; les consignes compactées
+  et rappels explicites rétablissent les scénarios testés.
+- Compilation compileall et git diff --check réussis ; aucun diagnostic
+  Pylance dans main.py et notes.py. Pas d'accès aux données personnelles
+  ni d'action sur un lecteur personnel pendant les tests.
+
+Limites : sélection textuelle par extrait, pas de rapprochement sémantique
+complet ; utiliser un numéro si la formulation ne correspond pas au titre.
+L'intention reste interprétée par Qwen et la transcription par Whisper ;
+les scénarios testés ne prouvent pas toutes les formulations possibles.
+Pas de commande de réouverture, de rappel ni de notification.
+L'utilisateur confirme ensuite que cette étape fonctionne, avant de passer
+à l'étape 2 (dates orales).
+Aucune dépendance ajoutée, aucun commit ni push.
+
+## Dates à l'oral — 27 octobre 2026
+
+Étape 2 du lot convenu, après validation utilisateur des tâches terminées.
+Choix explicites : une date sans année prend sa prochaine occurrence,
+aujourd'hui inclus ; « vendredi prochain » désigne le vendredi de la semaine
+suivante, avec des semaines du lundi au dimanche.
+
+Le résolveur partagé accepte les mois français, les jours en chiffres ou
+en lettres de un à trente et un, premier/1er et les traits d'union ou espaces :
+« le trois novembre », « le vingt-et-un décembre 2027 ». Une année explicite
+reste en quatre chiffres dans la transcription ; pas de calcul de date par Qwen.
+Les anciens formats ISO et JJ/MM/AAAA, jours simples et expressions relatives
+sont conservés. Une année explicitement passée reste possible.
+
+Les dates impossibles sont refusées avant écriture. Sans année, le
+29 février vise sa prochaine occurrence réelle, même au passage d'un siècle
+non bissextile. Les ajouts et consultations utilisent le même résolveur.
+Le contrôle de provenance accepte trois/3 et premier/1er comme équivalents,
+mais refuse une année ou le qualificatif « prochain » omis par le modèle.
+Ce contrôle s'applique désormais aussi aux consultations datées.
+
+Validation réellement exécutée :
+- Suite standard finale : **234 tests, 217 réussis, 17 intégrations ignorées**.
+- Suite locale complète audio/API/Qwen : **16 intégrations réussies**, avant
+  ajout du dernier test de transcription des dates.
+- Après ajout de ce test : suite audio réelle **7 réussies, 10 ignorées**
+  (Ollama non activé), dont synthèse Siwis et transcription Whisper de
+  « trois novembre » et « vendredi prochain », réseau Python bloqué.
+- Qwen réel : huit formulations d'ajout/consultation avec dates en chiffres,
+  lettres, premier janvier, année explicite et vendredi prochain ; les routes
+  existantes, les tâches terminées, négations et clarifications passent aussi.
+- Tests du prochain jour dans la semaine suivante depuis lundi, vendredi,
+  dimanche et au changement d'année ; jours de 1 à 31 ; dates impossibles ;
+  29 février y compris autour de 2100 ; provenance de la date, sans suppression
+  de « prochain » ou de l'année ; filtrage des tâches terminées conservé.
+- Compilation compileall et git diff --check réussis ; aucun diagnostic
+  Pylance dans main.py et notes.py. Pas d'accès aux données personnelles.
+
+Limites : pas d'année en lettres, d'heure, de mois sans jour ni d'expressions
+floues comme « bientôt » ou « la semaine prochaine » sans jour précis.
+La transcription réelle de l'utilisateur et les formulations non testées
+restent à vérifier au microphone ; aucun test synthétique ne garantit toute
+la reconnaissance vocale. Essai utilisateur avant l'étape 3 (mode discret).
+Pas de dépendance ajoutée ni de modification des données existantes pour
+cette étape. Pas de mode discret ni de lancement Windows implémentés ici.
+Aucun commit ni push pour cette étape.
+
+### Correction du périmètre des résumés datés
+
+L'utilisateur fournit une consultation correcte du 19/11/2026, mais Qwen
+présente cette date comme « aujourd'hui » et invente une absence de retards.
+La résolution et les données de l'outil sont correctes ; le défaut porte
+sur la présentation naturelle.
+
+Les consultations « Tâches du … » demandent désormais une formulation par
+date absolue, sans groupes absents ni bilan des retards. Un garde-fou refuse
+les repères aujourd'hui/demain/hier et le mot retard dans ces résumés, même
+si la date exacte est présente ou peut être ajoutée en préfixe. Le refus
+est signalé puis les résultats exacts sont lus, sans nouvel appel d'outil.
+Les consultations du jour avec leur vrai groupe de retards restent inchangées.
+Le contrôle est conservateur : ces termes dans un titre peuvent aussi
+déclencher la lecture exacte ; la fidélité sémantique complète n'est pas garantie.
+
+Validation : **75 tests d'orchestration réussis**, dont refus de la réponse
+rapportée et acceptation d'un résumé correctement daté ; **2 tests de
+présentation avec Qwen réel réussis**, couvrant l'exemple Paul, les retards
+réellement fournis et la pagination. Aucun commit ni push.
+
+### Publication du lot tâches et dates
+
+Après la correction des résumés datés, l'utilisateur rapporte un résultat
+positif et autorise la publication du lot le 27 octobre 2026.
+Vérification finale avant publication : **237 tests standard, 219 réussis,
+18 intégrations ignorées**. Les intégrations réellement exécutées sont
+détaillées dans les sections précédentes.
+Branche de publication : feat/task-completion-spoken-dates.
+La voix active reste Siwis ; aucune modification de voix n'est incluse.
+Les étapes suivantes restent le mode discret puis le lancement pratique Windows.
 
 ## Essais matériels rapportés par l'utilisateur
 

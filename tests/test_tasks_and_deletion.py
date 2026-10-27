@@ -25,6 +25,104 @@ class TasksAndDeletionTests(TestCase):
         with closing(sqlite3.connect(self.path)) as connection:
             return connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
+    def test_existing_tasks_are_migrated_without_data_loss_and_migration_is_repeatable(self):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "content TEXT NOT NULL, due_date TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO tasks VALUES (7, 'ancienne tâche', '2026-10-27', "
+                "'2026-10-01T10:00:00+00:00')"
+            )
+        for _ in range(2):
+            self.assertIn("ancienne tâche", notes.get_today_tasks())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(connection.execute("SELECT * FROM tasks").fetchone(), (
+                7, "ancienne tâche", "2026-10-27", "2026-10-01T10:00:00+00:00", None,
+            ))
+        self.assertIn("Tâche 7 terminée", notes.complete_task("7"))
+        self.assertIn("ancienne tâche", notes.get_completed_tasks())
+
+    def test_completion_is_persistent_and_hidden_from_all_pending_views(self):
+        notes.add_note("Lucie note libre")
+        for content, due in (("tâche du jour", "aujourd'hui"),
+                             ("tâche retard", "26/10/2026"), ("tâche future", "demain")):
+            notes.add_task(content, due)
+            self.assertIn("terminée", notes.complete_task(content.upper()))
+        self.assertEqual(self.count("tasks"), 3)
+        for result in (notes.get_today_tasks(), notes.get_tasks(),
+                       notes.get_tasks_for_date("demain")):
+            self.assertNotIn("tâche du jour", result)
+            self.assertNotIn("tâche retard", result)
+            self.assertNotIn("tâche future", result)
+        history = notes.get_completed_tasks()
+        for content in ("tâche du jour", "tâche retard", "tâche future"):
+            self.assertIn(content, history)
+        self.assertIn("terminée le", history)
+        self.assertIn("Lucie note libre", notes.get_recent_notes())
+        with closing(sqlite3.connect(self.path)) as connection:
+            stamps = connection.execute("SELECT completed_at FROM tasks").fetchall()
+        self.assertTrue(all(stamp[0].endswith("+00:00") for stamp in stamps))
+        notes.complete_task("1")
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(stamps, connection.execute("SELECT completed_at FROM tasks").fetchall())
+
+    def test_completion_ambiguity_absence_and_invalid_selectors_never_complete(self):
+        for selector in (True, 1, None, "", "a" * 201):
+            with self.subTest(selector=selector), self.assertRaises(ValueError):
+                notes.complete_task(selector)
+        self.assertFalse(self.path.exists())
+        notes.add_task("Appeler Lucie", "demain")
+        notes.add_task("Écrire à Lucie", "aujourd'hui")
+        result = notes.complete_task("lucie")
+        self.assertIn("Plusieurs", result)
+        self.assertIn("Tâche 1", result)
+        self.assertIn("Tâche 2", result)
+        self.assertTrue(result.endswith("?"))
+        self.assertIn("Aucune tâche à faire correspondante", notes.complete_task("inconnue"))
+        self.assertIn("Aucune tâche terminée", notes.get_completed_tasks())
+        self.assertIn("Tâche 2 terminée", notes.complete_task("ecrire"))
+        self.assertIn("Tâche 1 terminée", notes.complete_task("Lucie"))
+        self.assertIn("déjà terminée", notes.complete_task("1"))
+
+    def test_completed_and_pending_pagination_are_independent(self):
+        self.assertIn("Aucune tâche terminée", notes.get_completed_tasks())
+        for index in range(7):
+            notes.add_task(f"faite {index}", "demain")
+            notes.complete_task(str(index + 1))
+        notes.add_task("reste à faire", "demain")
+        self.assertIn("tâches terminées à partir du décalage 5", notes.get_completed_tasks())
+        pages = notes.get_completed_tasks() + notes.get_completed_tasks(5)
+        for index in range(7):
+            self.assertIn(f"faite {index}", pages)
+        self.assertNotIn("reste à faire", pages)
+        self.assertNotIn("faite", notes.get_tasks())
+        self.assertIn("reste à faire", notes.get_tasks())
+        self.assertIn("Aucune tâche terminée", notes.get_completed_tasks(10))
+        for offset in (-1, True, 1.5, "5", 100001):
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                notes.get_completed_tasks(offset)
+
+    def test_completed_tasks_can_still_be_deleted_only_with_confirmation(self):
+        notes.add_task("appeler Lucie", "demain")
+        notes.complete_task("1")
+        confirm = Mock(return_value=False)
+        self.assertIn("annulée", notes.delete_task("1", confirm=confirm))
+        self.assertEqual(self.count("tasks"), 1)
+        self.assertIn("supprimée", notes.delete_task("1", confirm=lambda _: True))
+        self.assertEqual(self.count("tasks"), 0)
+
+    def test_completion_during_deletion_confirmation_prevents_stale_deletion(self):
+        notes.add_task("appeler Lucie", "demain")
+
+        def confirm(_):
+            notes.complete_task("1")
+            return True
+
+        self.assertIn("modifiée", notes.delete_task("1", confirm=confirm))
+        self.assertEqual(self.count("tasks"), 1)
+
     def test_existing_notes_database_is_preserved_when_tasks_are_created(self):
         with closing(sqlite3.connect(self.path)) as connection, connection:
             connection.execute(
@@ -59,6 +157,78 @@ class TasksAndDeletionTests(TestCase):
             with self.subTest(content=content, due=due), self.assertRaises(ValueError):
                 notes.add_task(content, due)
         self.assertFalse(self.path.exists())
+
+    def test_spoken_month_dates_and_day_words(self):
+        for expression, expected in (
+            ("le 3 novembre", date(2026, 11, 3)),
+            ("Le trois NOVEMBRE", date(2026, 11, 3)),
+            ("le premier janvier", date(2027, 1, 1)),
+            ("1er janvier 2026", date(2026, 1, 1)),
+            ("vingt et un septembre", date(2027, 9, 21)),
+            ("le vingt-et-un septembre 2028", date(2028, 9, 21)),
+            ("le trente et un décembre", date(2026, 12, 31)),
+            ("le vingt-sept octobre", date(2026, 10, 27)),
+            ("le vingt six octobre", date(2027, 10, 26)),
+            ("le 15 août 2025", date(2025, 8, 15)),
+            ("le 29 février", date(2028, 2, 29)),
+        ):
+            with self.subTest(expression=expression):
+                self.assertEqual(notes.resolve_due_date(expression), expected)
+        with patch.object(notes, "local_today", return_value=date(2096, 3, 1)):
+            self.assertEqual(notes.resolve_due_date("29 février"), date(2104, 2, 29))
+        with patch.object(notes, "local_today", return_value=date(2026, 12, 31)):
+            self.assertEqual(notes.resolve_due_date("1 janvier"), date(2027, 1, 1))
+
+    def test_all_spoken_days_resolve_with_spaces_or_hyphens(self):
+        for day, word in enumerate(notes.DAY_WORDS, start=1):
+            for expression in (word, word.replace(" ", "-")):
+                with self.subTest(expression=expression):
+                    self.assertEqual(notes.resolve_due_date(f"le {expression} décembre"),
+                                     date(2026, 12, day))
+
+    def test_next_weekday_always_means_next_calendar_week(self):
+        for today in (date(2026, 10, 26), date(2026, 10, 30), date(2026, 11, 1),
+                      date(2026, 12, 31)):
+            with patch.object(notes, "local_today", return_value=today):
+                for index, weekday in enumerate(notes.WEEKDAYS):
+                    expected = today + notes.timedelta(days=7 - today.weekday() + index)
+                    self.assertEqual(notes.resolve_due_date(f"{weekday} prochain"), expected)
+        self.assertEqual(notes.resolve_due_date("vendredi prochain"), date(2026, 11, 6))
+        self.assertEqual(notes.resolve_due_date("vendredi"), date(2026, 10, 30))
+
+    def test_invalid_spoken_dates_never_create_tasks(self):
+        for expression in (
+            "31 avril", "trente et un février", "zéro novembre", "32 novembre",
+            "29 février 2026", "3 novembre 0000", "3 novembre 26", "novembre",
+            "vendredi dernier", "la semaine prochaine", "trois novembre vers midi",
+        ):
+            with self.subTest(expression=expression), self.assertRaises(ValueError):
+                notes.add_task("test", expression)
+        self.assertFalse(self.path.exists())
+
+    def test_date_provenance_preserves_next_modifier_and_explicit_year(self):
+        for source, proposed, expected in (
+            ("pour le trois novembre", "3 novembre", True),
+            ("pour le 3 novembre", "le trois novembre", True),
+            ("pour le premier janvier", "1er janvier", True),
+            ("pour le vingt-et-un décembre 2027", "21 décembre 2027", True),
+            ("pour vendredi prochain", "vendredi", False),
+            ("pour vendredi", "vendredi prochain", False),
+            ("pour le 3 novembre 2027", "3 novembre", False),
+            ("pour le trois novembre", "3 novembre 2026", False),
+            ("pour le treize novembre", "3 novembre", False),
+            ("pour le trois novembre", "2026-11-03", False),
+        ):
+            with self.subTest(source=source, proposed=proposed):
+                self.assertEqual(notes.contains_due_date(source, proposed), expected)
+
+    def test_spoken_dates_are_shared_by_addition_consultation_and_completed_filter(self):
+        notes.add_task("appeler Lucie", "le trois novembre")
+        self.assertIn("appeler Lucie", notes.get_tasks_for_date("3 novembre"))
+        notes.add_task("courses", "vendredi prochain")
+        self.assertIn("courses", notes.get_tasks_for_date("6 novembre 2026"))
+        notes.complete_task("1")
+        self.assertNotIn("appeler Lucie", notes.get_tasks_for_date("le trois novembre"))
 
     def test_due_date_must_match_source_expression_not_another_word(self):
         self.assertTrue(notes.contains_due_date("Prévu aujourd’hui.", "aujourd'hui"))
