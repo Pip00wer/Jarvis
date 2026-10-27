@@ -17,7 +17,8 @@ class MainWakeWordTests(TestCase):
         self.client.__enter__.return_value = self.client
         patches = (
             patch.object(main_module, "_prepare", return_value=self.client),
-            patch.object(main_module.wake_word, "wait_for_wake_word"),
+            patch.object(main_module.wake_word, "record_command",
+                         side_effect=lambda: main_module.stt.record_audio()),
             patch.object(main_module.tts, "speak", return_value=True),
             patch.object(main_module.tts, "close"),
             patch.object(main_module.stt, "record_audio", return_value="audio"),
@@ -32,11 +33,12 @@ class MainWakeWordTests(TestCase):
             message=SimpleNamespace(content=text, tool_calls=[])
         )
 
-    def test_waits_for_wake_word_before_each_recording(self):
+    def test_combined_capture_does_not_speak_over_the_command(self):
         events = []
-        main_module.wake_word.wait_for_wake_word.side_effect = (
-            lambda: events.append("wake")
-        )
+        def capture():
+            events.append("wake")
+            return main_module.stt.record_audio()
+        main_module.wake_word.record_command.side_effect = capture
         main_module.tts.speak.side_effect = (
             lambda text: events.append(("speak", text)) or True
         )
@@ -52,9 +54,7 @@ class MainWakeWordTests(TestCase):
             [event for event in events if event in ("wake", "record")],
             ["wake", "record", "wake", "record"],
         )
-        for index, event in enumerate(events):
-            if event == "record":
-                self.assertEqual(events[index - 1], ("speak", "Je vous écoute."))
+        self.assertNotIn(("speak", "Je vous écoute."), events)
         self.client.chat.assert_called_once()
         self.client.__exit__.assert_called_once()
         main_module.tts.close.assert_called_once()
@@ -63,6 +63,25 @@ class MainWakeWordTests(TestCase):
         main_module.stt.audio_transcription.side_effect = ["", "exit"]
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_not_called()
+
+    def test_wake_word_alone_does_not_call_model_or_tools(self):
+        main_module.stt.audio_transcription.side_effect = ["Salut Jarvis !", "Salut Jarvis, exit"]
+        self.assertEqual(main_module.main(), 0)
+        self.client.chat.assert_not_called()
+
+    def test_combined_capture_is_not_followed_by_another_microphone_capture(self):
+        main_module.wake_word.record_command.side_effect = ["full audio", "exit audio"]
+        main_module.stt.audio_transcription.side_effect = [
+            "Salut Jarvis, explique les étoiles.", "Salut Jarvis, exit",
+        ]
+        self.client.chat.return_value = self.response()
+        self.assertEqual(main_module.main(), 0)
+        main_module.stt.record_audio.assert_not_called()
+        main_module.stt.audio_transcription.assert_any_call("full audio")
+        self.assertIn(
+            {"role": "user", "content": "explique les étoiles."},
+            self.client.chat.call_args.kwargs["messages"],
+        )
 
     def test_empty_model_response_is_reported_without_passing_none_to_tts(self):
         for answer in (None, "", " \n "):
@@ -93,13 +112,13 @@ class MainWakeWordTests(TestCase):
 
         self.assertEqual(main_module.main(), 0)
 
-        self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 2)
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
         self.assertEqual(main_module.stt.record_audio.call_count, 3)
         self.assertEqual(
             [call.args[0] for call in main_module.tts.speak.call_args_list].count(
                 "Je vous écoute."
             ),
-            2,
+            0,
         )
         self.assertIn(
             {"role": "user", "content": "Rien"},
@@ -113,7 +132,7 @@ class MainWakeWordTests(TestCase):
 
         self.assertEqual(main_module.main(), 0)
 
-        self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 2)
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
         spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
         self.assertNotIn("Je n'ai pas entendu de commande.", spoken)
 
@@ -123,7 +142,7 @@ class MainWakeWordTests(TestCase):
 
         self.assertEqual(main_module.main(), 0)
 
-        main_module.wake_word.wait_for_wake_word.assert_called_once()
+        main_module.wake_word.record_command.assert_called_once()
         main_module.tts.speak.assert_called_with("À bientôt !")
 
     def test_transport_errors_discard_failed_turn_and_continue(self):
@@ -154,17 +173,11 @@ class MainWakeWordTests(TestCase):
                 )
 
     def test_tts_failure_stops_before_opening_microphone(self):
-        for results, expected_wakes in (([False], 0), ([True, False], 1)):
-            with self.subTest(results=results):
-                main_module.tts.speak.side_effect = results
-                main_module.wake_word.wait_for_wake_word.reset_mock()
-                self.assertEqual(main_module.main(), 1)
-                self.assertEqual(
-                    main_module.wake_word.wait_for_wake_word.call_count,
-                    expected_wakes,
-                )
-                main_module.stt.record_audio.assert_not_called()
-                self.client.chat.assert_not_called()
+        main_module.tts.speak.return_value = False
+        self.assertEqual(main_module.main(), 1)
+        main_module.wake_word.record_command.assert_not_called()
+        main_module.stt.record_audio.assert_not_called()
+        self.client.chat.assert_not_called()
 
     def test_missing_model_stops_before_welcome(self):
         main_module._prepare.side_effect = FileNotFoundError("missing model")
@@ -173,7 +186,7 @@ class MainWakeWordTests(TestCase):
         main_module.tts.close.assert_called_once()
 
     def test_keyboard_interrupt_cleans_up_audio(self):
-        main_module.wake_word.wait_for_wake_word.side_effect = KeyboardInterrupt
+        main_module.wake_word.record_command.side_effect = KeyboardInterrupt
         self.assertEqual(main_module.main(), 0)
         main_module.tts.close.assert_called_once()
 
@@ -183,7 +196,7 @@ class MainWakeWordTests(TestCase):
             main_module.wake_word.WakeWordError("inference failed"),
         ):
             with self.subTest(error=type(error).__name__):
-                main_module.wake_word.wait_for_wake_word.side_effect = error
+                main_module.wake_word.record_command.side_effect = error
                 self.assertEqual(main_module.main(), 1)
                 main_module.stt.record_audio.assert_not_called()
 
@@ -310,7 +323,7 @@ class MainWakeWordTests(TestCase):
         self.assertEqual(events[confirmation + 1], ("launch", candidate.shortcut))
         self.assertEqual(events[confirmation + 2], ("speak", "Application « Test Editor » lancée."))
         self.client.chat.assert_called_once()
-        self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 2)
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
         self.assertEqual(main_module.stt.record_audio.call_count, 3)
 
     def test_refused_confirmation_is_spoken_verbatim_and_never_repeated(self):
@@ -336,7 +349,7 @@ class MainWakeWordTests(TestCase):
             text.startswith("Ouverture de « Test » annulée : confirmation absente ou refusée.")
             for text in spoken
         ))
-        self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 2)
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
         messages = self.client.chat.call_args.kwargs["messages"]
         self.assertTrue(any(
             isinstance(message, dict) and "non répétée" in message.get("content", "")
@@ -375,7 +388,7 @@ class MainWakeWordTests(TestCase):
         self.assertFalse(any("Voulez-vous" in text for text in spoken))
         self.assertIn(question, spoken)
         self.client.chat.assert_called_once()
-        main_module.wake_word.wait_for_wake_word.assert_called_once()
+        main_module.wake_word.record_command.assert_called_once()
 
     def test_time_tool_needs_no_confirmation(self):
         main_module.stt.audio_transcription.side_effect = ["quelle heure", "exit"]
@@ -477,6 +490,20 @@ class ConfirmationTests(TestCase):
 
 
 class ToolValidationTests(TestCase):
+    def test_strip_only_leading_wake_word_and_preserve_note_body(self):
+        for prefix in (
+            "Salut Jarvis, ", " SALUT JARVIS ! ", "Salut, Jarvisse. ",
+            "Salut Jervis! ", "Salut Jarvie! ",
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    main_module._strip_wake_word(prefix + "Note que Salut Jarvis est une phrase."),
+                    "Note que Salut Jarvis est une phrase.",
+                )
+        self.assertEqual(main_module._strip_wake_word("Salut Jarvis."), "")
+        self.assertEqual(main_module._strip_wake_word("Explique Salut Jarvis."), "Explique Salut Jarvis.")
+        self.assertEqual(main_module._strip_wake_word("Salut Jarvison."), "Salut Jarvison.")
+
     def test_explicit_note_commands_preserve_transcribed_text(self):
         for prefix in (
             "Prends une note : ", "Note que ", "Ajoute une note, ",
@@ -526,7 +553,8 @@ class NotesOrchestrationTests(TestCase):
         self.client.__enter__.return_value = self.client
         for patcher in (
             patch.object(main_module, "_prepare", return_value=self.client),
-            patch.object(main_module.wake_word, "wait_for_wake_word"),
+            patch.object(main_module.wake_word, "record_command",
+                         side_effect=lambda: main_module.stt.record_audio()),
             patch.object(main_module.tts, "speak", return_value=True),
             patch.object(main_module.tts, "close"),
             patch.object(main_module.stt, "record_audio", return_value="audio"),
@@ -552,11 +580,20 @@ class NotesOrchestrationTests(TestCase):
         main_module.tts.speak.assert_any_call("Note 1 enregistrée : café ?")
         self.assertIn("café ?", main_module.notes.get_recent_notes())
         self.assertEqual(main_module.stt.record_audio.call_count, 2)
-        self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 2)
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
         tool_names = {function.__name__ for function in self.client.chat.call_args.kwargs["tools"]}
         self.assertEqual(tool_names, {
             "open_application", "get_current_time", "add_note", "get_recent_notes", "search_notes",
         })
+
+    def test_chained_note_does_not_store_the_wake_word(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Salut Jarvis, prends une note : café ?", "Salut Jarvis, exit",
+        ]
+        self.respond_with_tools(self.tool_call("add_note", {"content": "texte déformé"}))
+        self.assertEqual(main_module.main(), 0)
+        main_module.tts.speak.assert_any_call("Note 1 enregistrée : café ?")
+        self.assertNotIn("Salut Jarvis", main_module.notes.get_recent_notes())
 
     def test_duplicate_add_in_same_request_only_writes_once(self):
         main_module.stt.audio_transcription.side_effect = ["Prends une note : café", "exit"]
@@ -628,7 +665,7 @@ class NotesOrchestrationTests(TestCase):
         self.assertEqual(self.client.chat.call_count, 2)
         spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
         self.assertEqual(sum("Penser au café ?" in text for text in spoken), 2)
-        self.assertEqual(main_module.wake_word.wait_for_wake_word.call_count, 3)
+        self.assertEqual(main_module.wake_word.record_command.call_count, 3)
 
     def test_invalid_note_arguments_are_reported_without_accessing_storage(self):
         self.respond_with_tools(self.tool_call("add_note", {"content": ""}))

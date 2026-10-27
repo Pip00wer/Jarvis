@@ -1,9 +1,12 @@
+from collections import deque
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 import sounddevice as sd
 
+from . import speech_to_text as stt
+from . import voice_activity as va
 
 # ============================================================
 # CONFIGURATION
@@ -17,6 +20,8 @@ THRESHOLD = 0.5
 DETECTION_PATIENCE = 2
 RELEASE_THRESHOLD = 0.3
 RELEASE_FRAMES = 5
+COMMAND_PRE_BUFFER_SECONDS = 3
+COMMAND_PAUSE_SECONDS = 3
 
 
 # ============================================================
@@ -94,6 +99,66 @@ def _get_model():
     return _model
 
 
+def _detect(model, audio: NDArray[np.int16]) -> bool:
+    prediction = model.predict(
+        audio, patience={MODEL_NAME: DETECTION_PATIENCE},
+        threshold={MODEL_NAME: THRESHOLD},
+    )
+    raw_score = model.prediction_buffer[MODEL_NAME][-1]
+    return _wake_word_gate.update(prediction[MODEL_NAME], raw_score)
+
+
+def record_command() -> NDArray[np.float32]:
+    """Attend le wake word puis capture sa suite sans interrompre le flux micro."""
+    model = _get_model()
+    pre_frames = int(COMMAND_PRE_BUFFER_SECONDS * RATE / stt.CHUNK)
+    grace_frames = int(COMMAND_PAUSE_SECONDS * RATE / stt.CHUNK)
+    pre_buffer = deque(maxlen=pre_frames)
+    model_frames = []
+    frames = []
+    detected = False
+    after_wake = silence_frames = 0
+    print('\n🎙️ En attente de "Salut Jarvis" suivi de votre demande...')
+    with sd.InputStream(
+        samplerate=RATE, channels=1, dtype="int16", blocksize=stt.CHUNK,
+    ) as stream:
+        while True:
+            audio, overflowed = stream.read(stt.CHUNK)
+            if overflowed:
+                raise stt.AudioCaptureError(
+                    "Le tampon audio a débordé ; la demande est incomplète."
+                )
+            audio = audio.copy()
+            if not detected:
+                pre_buffer.append(audio)
+                model_frames.append(audio)
+                if len(model_frames) * stt.CHUNK < CHUNK:
+                    continue
+                samples = np.concatenate(model_frames).reshape(-1).astype(np.float32) / 32768.0
+                model_frames.clear()
+                try:
+                    detected = _detect(model, to_pcm16(samples, INPUT_GAIN))
+                except (ValueError, RuntimeError, KeyError) as error:
+                    raise WakeWordError(f"Erreur de détection : {error}") from error
+                if detected:
+                    frames.extend(pre_buffer)
+                    print("Wake word détecté, poursuivez votre demande.")
+                continue
+
+            frames.append(audio)
+            after_wake += 1
+            if va.is_speech(audio.tobytes(), RATE):
+                silence_frames = 0
+            else:
+                silence_frames += 1
+            if len(frames) >= stt.MAX_RECORDING_FRAMES:
+                print("Durée maximale d'enregistrement atteinte.")
+                break
+            if after_wake >= grace_frames and silence_frames >= stt.SILENCE_FRAMES:
+                break
+    return np.concatenate(frames).reshape(-1).astype(np.float32) / 32768.0
+
+
 # ============================================================
 # ATTENDRE LE WAKE WORD
 # ============================================================
@@ -120,15 +185,7 @@ def wait_for_wake_word():
 
         try:
             audio = to_pcm16(indata[:, 0], INPUT_GAIN)
-            prediction = wake_word_model.predict(
-                audio,
-                patience={MODEL_NAME: DETECTION_PATIENCE},
-                threshold={MODEL_NAME: THRESHOLD},
-            )
-            # patience masque les scores faibles dans prediction; le buffer garde le score brut.
-            raw_score = wake_word_model.prediction_buffer[MODEL_NAME][-1]
-
-            if _wake_word_gate.update(prediction[MODEL_NAME], raw_score):
+            if _detect(wake_word_model, audio):
                 print()
                 print("================================")
                 print("⚡ SALUT JARVIS DÉTECTÉ !")

@@ -180,26 +180,46 @@ signalée, jamais présentée comme une note enregistrée ou une liste vide.
 
 ## Écoute vocale
 
-Après le mot d'activation, Jarvis attend jusqu'à 10 secondes qu'une parole
-commence. L'enregistrement s'arrête après 1,5 seconde de silence ou au bout de
-20 secondes au maximum. Si aucune parole n'est détectée, Jarvis revient en
-veille sans lancer la transcription.
+Vous pouvez dire directement **« Salut Jarvis, quelle heure est-il ? »** ou
+**« Salut Jarvis, prends une note : acheter du café. »**, sans attendre de
+réponse intermédiaire. L'invite parlée « Je vous écoute » est supprimée.
+
+Un seul flux micro couvre le wake word et la demande. Les trois dernières
+secondes sont conservées dans un tampon circulaire en mémoire ; à la
+détection, ce tampon est récupéré et l'enregistrement continue sans fermeture
+du microphone. Le gain 2,5 sert uniquement au détecteur ; Whisper reçoit
+l'audio original non amplifié.
+
+Une fenêtre minimale de trois secondes après la détection laisse le temps
+de faire une courte pause avant la demande. Ensuite, 1,5 seconde de silence
+termine la capture ; elle reste limitée à 20 secondes, tampon compris.
+Commencer la demande avant la fin de cette fenêtre, sans attendre une invite.
+Cette fenêtre peut aussi ajouter un délai aux commandes très courtes.
+
+Whisper transcrit l'ensemble. Le préfixe « Salut Jarvis » est retiré uniquement
+en tête du texte, avec les variantes observées « Jarvisse », « Jervis » et
+« Jarvie ». Une transcription contenant seulement ce préfixe revient en veille
+sans appel au modèle. Une variante non reconnue ou des paroles précédant le
+wake word dans le tampon peuvent nécessiter de répéter la demande.
 
 Quand la réponse de Jarvis se termine par un point d'interrogation, il écoute
-une seule fois la réponse, sans nouveau mot d'activation, avec les mêmes
-délais. Sans parole détectée, il revient silencieusement en veille.
+une seule fois la réponse, sans nouveau mot d'activation : attente de parole
+de 10 secondes maximum, arrêt après 1,5 seconde de silence, capture de
+20 secondes maximum. Cette capture et celle des confirmations restent
+distinctes du réveil. Sans parole détectée, il revient silencieusement en veille.
 
 Une capture audio incomplète (débordement du tampon) est signalée et la commande
 peut être répétée. Les commandes de sortie ne sont reconnues que lorsqu'elles
 correspondent à une phrase complète, comme « arrête-toi » ou « exit ».
 
-Le microphone wake word est fermé pendant l'invite vocale. Attendre la fin de
-« Je vous écoute » avant de parler : les mots prononcés pendant la transition
-peuvent encore être perdus.
+Le microphone est fermé avant la réponse de Jarvis : cette évolution ne permet
+pas de l'interrompre pendant qu'il parle. Aucun audio n'est sauvegardé sur
+disque. Le filtre de parole reste inchangé ; une voix très faible peut encore
+être considérée comme du silence.
 
 ## Vérifications
 
-Tests unitaires, sans service ni matériel requis (les six tests d'intégration
+Tests unitaires, sans service ni matériel requis (les sept tests d'intégration
 restent ignorés par défaut) :
 
 ```powershell
@@ -230,6 +250,9 @@ microphone physique, ni les haut-parleurs, ni les vrais/faux réveils.
 Les tests de notes avec Ollama utilisent des bases temporaires et ne touchent
 pas aux notes personnelles. Ils vérifient le routage ajout/lecture/recherche
 et l'ajout depuis une transcription Whisper d'un WAV Piper réel.
+Le test de capture enchaînée utilise un flux synthétique et une détection
+simulée, avec Piper, le filtre de parole et Whisper réels : il ne valide pas
+la précision du détecteur sur la voix de l'utilisateur.
 
 Validation manuelle restante : couper Internet, lancer Jarvis, tester plusieurs
 échanges au microphone, l'heure, une application demandée, les erreurs de

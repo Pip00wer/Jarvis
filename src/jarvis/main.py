@@ -172,6 +172,13 @@ def _say(text: str) -> None:
         raise tts.TextToSpeechError(f"Réponse non prononcée : {text}")
 
 
+def _strip_wake_word(transcript: str) -> str:
+    return re.sub(
+        r"^\s*salut[\s,;:!?.…-]+(?:jarvis(?:se)?|jervis|jarvie)\b[\s,;:!?.…-]*",
+        "", transcript, count=1, flags=re.IGNORECASE,
+    ).strip()
+
+
 def main() -> int:
     try:
         with _prepare() as client:
@@ -206,12 +213,8 @@ def _run(client: ollama.Client) -> None:
     while active:
         # Après une question de Jarvis, une seule écoute sans wake word.
         awaiting_reply, follow_up = follow_up, False
-        if not awaiting_reply:
-            wake_word.wait_for_wake_word()
-            _say("Je vous écoute.")
-
         try:
-            audio = stt.record_audio()
+            audio = stt.record_audio() if awaiting_reply else wake_word.record_command()
         except stt.AudioCaptureError as error:
             print(f"Capture audio interrompue : {error}")
             _say("La capture audio a échoué. Réessayons.")
@@ -231,7 +234,7 @@ def _run(client: ollama.Client) -> None:
             continue
 
         print(f"Vous : {transcript}")
-        user_input = transcript.strip()
+        user_input = transcript.strip() if awaiting_reply else _strip_wake_word(transcript)
 
         if not user_input:
             continue

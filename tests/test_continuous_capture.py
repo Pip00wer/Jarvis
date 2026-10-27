@@ -1,0 +1,127 @@
+from contextlib import ExitStack, redirect_stdout
+from io import StringIO
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from jarvis.voice import speech_to_text as stt
+from jarvis.voice import wake_word
+
+
+class FakeStream:
+    def __init__(self, blocks):
+        self.blocks = iter(blocks)
+        self.closed = False
+        self.read_count = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        self.closed = True
+
+    def read(self, size):
+        self.read_count += 1
+        block = next(self.blocks)
+        if isinstance(block, BaseException):
+            raise block
+        return np.full((size, 1), block, dtype=np.int16), False
+
+
+class ContinuousCaptureTests(TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(redirect_stdout(StringIO()))
+        self.model = Mock()
+        self.stack.enter_context(patch.object(wake_word, "_get_model", return_value=self.model))
+        self.detect = self.stack.enter_context(patch.object(wake_word, "_detect"))
+        self.speech = self.stack.enter_context(patch.object(wake_word.va, "is_speech",
+                                                         return_value=False))
+        self.capture = self.stack.enter_context(patch.object(wake_word.sd, "InputStream"))
+        self.detect.side_effect = [False, False, True]
+
+    def stream(self, blocks):
+        stream = FakeStream(blocks)
+        self.capture.return_value = stream
+        return stream
+
+    def test_one_stream_preserves_every_sample_before_during_and_after_trigger(self):
+        stream = self.stream(range(1, 163))
+        result = wake_word.record_command()
+        self.assertEqual(stream.read_count, 162)  # 12 pre-trigger + 3 s of grace.
+        self.capture.assert_called_once_with(
+            samplerate=16000, channels=1, dtype="int16", blocksize=320,
+        )
+        expected = np.repeat(np.arange(1, 163, dtype=np.float32), stt.CHUNK) / 32768
+        np.testing.assert_array_equal(result, expected)
+        self.assertEqual(result.dtype, np.float32)
+        self.assertTrue(stream.closed)
+        self.assertEqual(self.detect.call_count, 3)
+
+    def test_pre_buffer_is_bounded_even_when_waiting_for_wake_word(self):
+        self.detect.side_effect = [False] * 49 + [True]
+        stream = self.stream(range(1, 351))
+        result = wake_word.record_command()
+        expected = np.repeat(np.arange(51, 351, dtype=np.float32), stt.CHUNK) / 32768
+        np.testing.assert_array_equal(result, expected)
+        self.assertTrue(stream.closed)
+
+    def test_short_pause_after_wake_word_does_not_end_before_command(self):
+        stream = self.stream([1] * 12 + [0] * 100 + [2] * 100 + [0] * 75)
+        self.speech.side_effect = [False] * 100 + [True] * 100 + [False] * 75
+        result = wake_word.record_command()
+        self.assertEqual(stream.read_count, 287)
+        self.assertEqual(result.size, 287 * stt.CHUNK)
+        np.testing.assert_array_equal(result[112 * stt.CHUNK:212 * stt.CHUNK], 2 / 32768)
+
+    def test_silence_after_wake_word_finishes_after_grace_not_indefinitely(self):
+        stream = self.stream([1] * 12 + [0] * 150)
+        wake_word.record_command()
+        self.assertEqual(stream.read_count, 162)
+        self.assertTrue(stream.closed)
+
+    def test_continuous_speech_is_limited_including_pre_buffer(self):
+        stream = self.stream([1] * 20)
+        self.speech.return_value = True
+        with patch.object(stt, "MAX_RECORDING_FRAMES", 20):
+            result = wake_word.record_command()
+        self.assertEqual(result.size, stt.CHUNK * 20)
+        self.assertTrue(stream.closed)
+
+    def test_input_gain_only_affects_detection_not_transcription(self):
+        self.detect.side_effect = [True]
+        self.stream([4096] * 154)
+        result = wake_word.record_command()
+        pcm = self.detect.call_args.args[1]
+        np.testing.assert_array_equal(pcm, int(4096 * wake_word.INPUT_GAIN * 32767 / 32768))
+        np.testing.assert_array_equal(result, 0.125)
+
+    def test_overflow_before_or_after_trigger_rejects_partial_audio(self):
+        for read_number in (1, 15):
+            with self.subTest(read_number=read_number):
+                self.detect.side_effect = None
+                self.detect.return_value = True
+                stream = self.stream([1] * 200)
+                original_read = stream.read
+
+                def read(size):
+                    audio, _ = original_read(size)
+                    return audio, stream.read_count == read_number
+
+                stream.read = read
+                with self.assertRaises(stt.AudioCaptureError):
+                    wake_word.record_command()
+                self.assertTrue(stream.closed)
+
+    def test_interrupt_or_inference_failure_closes_stream(self):
+        stream = self.stream([KeyboardInterrupt()])
+        with self.assertRaises(KeyboardInterrupt):
+            wake_word.record_command()
+        self.assertTrue(stream.closed)
+        stream = self.stream([1] * 4)
+        self.detect.side_effect = RuntimeError("inference failed")
+        with self.assertRaisesRegex(wake_word.WakeWordError, "inference failed"):
+            wake_word.record_command()
+        self.assertTrue(stream.closed)
