@@ -16,7 +16,7 @@ WHISPER_MODEL = MODELS_DIR / "whisper-small"
 WHISPER_FILES = ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")
 
 OLLAMA_HOST = "http://127.0.0.1:11434"
-OLLAMA_MODEL = "llama3.2:latest"
+OLLAMA_MODEL = "qwen3:8b"
 MAX_HISTORY_TURNS = 20
 MAX_TOOL_ROUNDS = 5
 MAX_RESPONSE_TOKENS = 512

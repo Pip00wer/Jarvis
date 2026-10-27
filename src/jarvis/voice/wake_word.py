@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 import sounddevice as sd
 
 
@@ -10,6 +11,7 @@ import sounddevice as sd
 
 RATE = 16000
 CHUNK = 1280  # 80 ms à 16 kHz
+INPUT_GAIN = 2.5
 
 THRESHOLD = 0.5
 DETECTION_PATIENCE = 2
@@ -69,6 +71,12 @@ _wake_word_gate = WakeWordGate()
 _model = None
 
 
+def to_pcm16(audio: NDArray[np.float32], gain: float) -> NDArray[np.int16]:
+    if not np.isfinite(audio).all() or not np.isfinite(gain) or not 1 <= gain <= 8:
+        raise ValueError("Audio non fini ou gain hors de l'intervalle [1, 8].")
+    return (np.clip(audio * gain, -1.0, 1.0) * 32767).astype(np.int16)
+
+
 def _get_model():
     global _model
 
@@ -110,12 +118,8 @@ def wait_for_wake_word():
         if status:
             print(status)
 
-        # Conversion float32 -> int16
-        audio = (
-            indata[:, 0] * 32767
-        ).astype(np.int16)
-
         try:
+            audio = to_pcm16(indata[:, 0], INPUT_GAIN)
             prediction = wake_word_model.predict(
                 audio,
                 patience={MODEL_NAME: DETECTION_PATIENCE},

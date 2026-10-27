@@ -47,6 +47,10 @@ class WakeWordGateTests(TestCase):
         model.prediction_buffer = defaultdict(lambda: deque(maxlen=30))
 
         def predict(audio, patience, threshold):
+            np.testing.assert_array_equal(
+                audio, np.full(wake_word.CHUNK, int(0.125 * wake_word.INPUT_GAIN * 32767),
+                               dtype=np.int16),
+            )
             self.assertEqual(
                 patience,
                 {wake_word.MODEL_NAME: wake_word.DETECTION_PATIENCE},
@@ -86,7 +90,7 @@ class WakeWordGateTests(TestCase):
             return stream["input"]
 
         def sleep(_):
-            audio = np.zeros((wake_word.CHUNK, 1), dtype=np.float32)
+            audio = np.full((wake_word.CHUNK, 1), 0.125, dtype=np.float32)
             stream["input"].callback(audio, wake_word.CHUNK, None, None)
 
         with (
@@ -99,6 +103,40 @@ class WakeWordGateTests(TestCase):
 
         self.assertFalse(wake_word._wake_word_gate.armed)
         self.assertEqual(sleep_mock.call_count, 4)
+
+    def test_gain_amplifies_without_modifying_input(self):
+        samples = np.array([0, 0.125, -0.125], dtype=np.float32)
+        original = samples.copy()
+        pcm = wake_word.to_pcm16(samples, 2)
+        np.testing.assert_array_equal(pcm, [0, 8191, -8191])
+        np.testing.assert_array_equal(samples, original)
+        self.assertEqual(pcm.dtype, np.int16)
+
+    def test_gain_clips_instead_of_wrapping_or_changing_sign(self):
+        samples = np.array([0.75, -0.75, 1, -1], dtype=np.float32)
+        np.testing.assert_array_equal(
+            wake_word.to_pcm16(samples, 2), [32767, -32767, 32767, -32767],
+        )
+
+    def test_fractional_gain_amplifies_and_clips_safely(self):
+        samples = np.array([0.125, -0.125, 0.5, -0.5], dtype=np.float32)
+        np.testing.assert_array_equal(
+            wake_word.to_pcm16(samples, 2.5), [10239, -10239, 32767, -32767],
+        )
+
+    def test_unity_gain_preserves_previous_conversion_for_normal_audio(self):
+        samples = np.array([0, 0.1, -0.4, 0.99], dtype=np.float32)
+        np.testing.assert_array_equal(
+            wake_word.to_pcm16(samples, 1), (samples * 32767).astype(np.int16),
+        )
+
+    def test_non_finite_samples_and_invalid_gains_are_rejected(self):
+        for value in (float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                wake_word.to_pcm16(np.array([value], dtype=np.float32), 2)
+        for gain in (0, 9, float("nan")):
+            with self.assertRaises(ValueError):
+                wake_word.to_pcm16(np.zeros(4, dtype=np.float32), gain)
 
     def test_high_score_interrupts_release_sequence(self):
         self.assertTrue(self.gate.update(0.8, 0.8))

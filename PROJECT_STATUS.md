@@ -18,6 +18,8 @@ confirmés par l'utilisateur ; contrôle des outils avec confirmation vocale
 implémenté et testé automatiquement ; notes SQLite locales implémentées et
 testées avec Ollama et audio synthétique, fonctionnement après relancement
 et recherche vocale confirmés par l'utilisateur ;
+Qwen3 8B retenu après comparaison locale pour la compréhension ;
+gain wake word 2,5 jugé satisfaisant par l'utilisateur, diagnostic disponible ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -29,10 +31,12 @@ point d'entrée `jarvis = jarvis.main:main`.
 
 | Responsabilité | Module | Technologie et configuration actuelle |
 |---|---|---|
-| Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `llama3.2:latest`, historique en mémoire borné |
+| Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `qwen3:8b`, réflexion désactivée, température zéro, historique en mémoire borné |
 | Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
 | Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
 | Mot d'activation | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, modèle ONNX personnalisé fourni dans le dépôt |
+| Diagnostic audio | [diagnose_audio.py](src/jarvis/diagnose_audio.py) | Niveaux dBFS, saturation, scores wake word, gain temporaire, aucune sauvegarde audio |
+| Comparatif LLM | [benchmark_models.py](src/jarvis/benchmark_models.py) | Demandes synthétiques, vérification du routage/arguments, aucun outil exécuté |
 | Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; faster-whisper `small`, CPU `int8`, français, `beam_size=5` |
 | Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50 |
 | Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | Piper 1.8.0 sur CPU, `fr_FR-siwis-medium`, WAV en mémoire et pygame-ce |
@@ -52,7 +56,8 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   initialisation du mixer avant l'annonce de disponibilité.
 - Cycle : attente de « Salut Jarvis » → « Je vous écoute » → capture →
   transcription → sortie locale ou Ollama → outils éventuels → réponse vocale.
-- Wake word : mono 16 kHz, blocs de 1 280 échantillons, seuil 0,5,
+- Wake word : mono 16 kHz, blocs de 1 280 échantillons, gain d'entrée fixe de 2,5,
+  écrêtage sûr avant conversion PCM, seuil 0,5,
   `patience=2` ; réarmement après cinq scores bruts consécutifs `<=0,3`.
 - STT : blocs de 20 ms, pré-buffer de 500 ms, confirmation sur trois blocs,
   arrêt après 1,5 seconde de silence, attente initiale de 10 secondes d'audio,
@@ -359,6 +364,136 @@ Aucun test automatique réexécuté pour cette mise à jour documentaire.
 Ni suppression, modification,
 recherche sémantique ou mémorisation automatique ajoutée.
 
+## Diagnostic micro et comparaison de modèles — 27 octobre
+
+L'utilisateur signale devoir parler fort pour déclencher le wake word et
+une compréhension insuffisante du modèle de langage. Il autorise le diagnostic
+audio et le téléchargement d'un candidat local pour comparaison.
+
+Constats :
+- Wake word : seuil 0,5 et patience de deux fenêtres consécutives, pas de gain
+  logiciel. Le filtre RMS à 50 concerne la capture pour Whisper, pas le wake word.
+- Entrée par défaut observée : Microphone Realtek, MME. La liste des périphériques
+  a été consultée sans ouvrir de capture.
+- Matériel observé : RTX 3080, 10 240 Mio de VRAM, environ 15,9 Gio de RAM.
+- Aucun réglage audio de production n'est modifié sans essai avec la voix
+  de l'utilisateur. Une baisse de seuil ou une amplification systématique
+  pourrait augmenter les faux réveils.
+
+[diagnose_audio.py](src/jarvis/diagnose_audio.py) ajoute une commande locale
+bornée : niveau RMS/crête dBFS, saturation, scores bruts du modèle, réveils,
+proportion de trames acceptées par le filtre STT et débordements signalés.
+Le gain optionnel est limité à ce diagnostic, avec écrêtage sûr avant conversion
+en PCM. Aucun audio n'est écrit et aucun LLM n'est appelé. Un premier relevé
+réel a été transmis par l'utilisateur ; le gain 2,5 retenu ensuite est jugé
+satisfaisant dans son usage.
+
+[benchmark_models.py](src/jarvis/benchmark_models.py) compare 18 demandes
+synthétiques : heure, applications, notes, reformulations, conversation,
+négations et demandes hors périmètre. Aucun outil n'est exécuté et aucune
+note personnelle n'est lue. Deux passages utilisent température zéro,
+graine 42 et `think=False`. Un cas n'est réussi que si le routage et les
+arguments correspondent ; la pertinence sémantique des réponses libres n'est
+pas mesurée. La vérification GGUF local de [main.py](src/jarvis/main.py) est
+extraite pour être réutilisée sans initialiser le micro ou la TTS.
+
+Comparatif réellement exécuté (modèles installés localement, mêmes paramètres) :
+
+| Modèle | Routage | Arguments et cas sans outil | Médiane | Maximum, chargement inclus |
+|---|---:|---:|---:|---:|
+| `llama3.2:latest` | 18/36 | 16/36 | 0,11 s | 7,75 s |
+| `qwen3:8b` | 36/36 | 34/36 | 0,28 s | 21,78 s |
+
+Ce résultat porte sur ce jeu et ces paramètres seulement. Exemples d'échecs :
+outil d'ouverture proposé malgré « Ne lance pas Steam », ajout proposé malgré
+« ne mémorise rien », mauvaise sélection d'outil pour une salutation et
+déformation du contenu d'une note. Les protections existantes restent
+nécessaires, même en changeant de modèle.
+
+Qwen3 conserve le préfixe « Note que » dans les arguments pour un cas répété
+deux fois. L'extraction du texte source déjà présente dans Jarvis retire ce
+préfixe ; le benchmark note volontairement les arguments bruts, avant cette
+protection. Son code de sortie est donc 1 pour les deux modèles, ce qui indique
+des cas non conformes, pas un échec technique d'exécution.
+
+Qwen3 8B a été téléchargé avec l'accord de l'utilisateur (environ 5,2 Go).
+Ollama 0.40.11 le charge entièrement sur GPU : 5,6 Go affichés, contexte
+4 096 tokens. [config.py](src/jarvis/config.py) le définit désormais comme modèle
+par défaut. [main.py](src/jarvis/main.py) utilise `think=False`, température zéro
+et graine 42, comme le comparatif, pour limiter la latence et stabiliser les
+appels d'outils. Llama reste installé, aucun modèle supprimé.
+Cette mesure ne garantit ni une compréhension parfaite ni la qualité de toute
+conversation longue. Les essais subjectifs au microphone restent à effectuer.
+
+Validation réellement exécutée après changement :
+- Suite standard avec avertissements de ressources traités comme erreurs :
+  **119 tests, 113 réussis, 6 intégrations ignorées**.
+- Six intégrations locales avec Piper, Whisper et Qwen3 : **6 réussies**,
+  en 32,919 s. Bases de notes temporaires et sortie audio virtuelle.
+- Nouveaux tests : 7 pour le diagnostic audio et 6 pour le benchmark ;
+  test supplémentaire du contrôle de modèle local partagé avec le démarrage.
+- Interfaces `--help` des deux commandes exécutées sans capture.
+- `compileall -q src tests` et `git diff --check` réussis ; aucun diagnostic
+  Pylance dans l'orchestrateur, les deux nouvelles commandes et leurs trois
+  fichiers de tests examinés. Les deux nouvelles commandes sont sans erreur
+  de syntaxe selon Pylance.
+
+Premier relevé transmis par l'utilisateur le 27 octobre :
+- Un réveil à 10,7 s, score maximal 0,912, aucun débordement.
+- Saturation affichée à 0,00 % sur tous les intervalles.
+- Au début, niveaux RMS de -58,6 à -68,1 dBFS ; pendant les intervalles
+  contenant de l'activité, niveaux approximativement de -45 à -23 dBFS.
+  Ces moyennes par seconde incluent les pauses, pas uniquement la parole.
+- Pic brut à 0,587 vers 7,3 s sans réveil : dépasser le seuil une fois
+  n'assure pas deux fenêtres consécutives au-dessus de 0,5.
+- Proportion de trames acceptées par le filtre STT souvent très faible.
+  Le seuil RMS de 50 correspond à environ -26 dBFS par trame de 20 ms ;
+  les niveaux moyens par seconde ne permettent pas de conclure à eux seuls
+  sur chaque trame ou sur la qualité de transcription.
+
+Le nombre et les horaires exacts des mots d'activation prononcés ne figurent
+pas dans le relevé : aucun taux de réussite sur cinq essais n'est affirmé.
+Deuxième relevé avec `--gain 2` : trois réveils à 7,9, 9,1 et 10,4 secondes,
+score maximal 0,994, aucun débordement et saturation affichée à 0,00 %.
+L'utilisateur confirme cinq ou six tentatives, les trois réveils correspondant
+au mot d'activation, aucun faux réveil observé, à voix normale, distance et
+volume Windows inchangés. Les essais étant des prononciations distinctes,
+ce n'est pas une comparaison sur un enregistrement identique ni une preuve
+d'absence générale de faux réveils.
+
+Après ce retour, gain fixe de 2 appliqué uniquement au wake word dans
+[wake_word.py](src/jarvis/voice/wake_word.py). La conversion PCM commune au
+diagnostic écrête dans [-1, 1] avant conversion, évitant les débordements signés.
+Seuil 0,5, patience 2 et réarmement inchangés. Aucun gain appliqué à Whisper,
+aucun filtre STT ni volume Windows modifié. Le diagnostic garde son défaut
+à gain 1 pour permettre une comparaison explicite avec `--gain 2`.
+L'amélioration constatée justifie cet essai en production mais les réveils
+manqués restent à évaluer avec Jarvis complet ; le problème n'est pas déclaré
+entièrement résolu.
+
+Retour utilisateur suivant, le 27 octobre : le réveil fonctionne mieux avec
+Jarvis complet et Qwen3 comprend nettement mieux ses demandes. Le nombre
+d'essais et les formulations exactes ne sont pas précisés. À sa demande
+d'augmenter encore légèrement le gain, celui du wake word passe de 2 à 2,5
+(environ +1,9 dB supplémentaires), sans changement de seuil, patience, filtre
+STT ou volume Windows. Après essai, l'utilisateur indique « C'est parfait » :
+le gain 2,5 est retenu comme satisfaisant dans son usage. La durée et le nombre
+d'essais ne sont pas précisés ; ce retour ne prouve pas l'absence générale de
+saturation ou de faux réveils. Le gain amplifie aussi le bruit.
+Le diagnostic permet de le reproduire avec `--gain 2.5`.
+Aucun test automatique relancé pour consigner ce dernier retour.
+Validation de cette hausse : 11 tests wake word et 7 tests du diagnostic
+réussis avec `-W error::ResourceWarning`, dont un cas de gain fractionnaire
+avec écrêtage. `git diff --check` réussi. Aucun essai matériel effectué par
+l'assistant pour ce nouveau réglage.
+
+Validation initiale après application du gain 2 : 10 tests wake word et 7 tests du
+diagnostic réussis, avec `-W error::ResourceWarning`. Ils vérifient notamment
+le gain réellement transmis par le callback, l'écrêtage sans inversion de signe,
+le maintien du comportement à gain 1 et le réarmement inchangé.
+`compileall -q src tests` et `git diff --check` réussis. Pas de nouvel essai
+au microphone ni de nouvelle intégration LLM pour cette modification audio.
+
 ## Essais matériels rapportés par l'utilisateur
 
 Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :
@@ -389,6 +524,8 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
 3. **Transitions audio** : le microphone wake word ferme avant l'invite,
    le STT ouvre après ; une commande prononcée trop tôt peut être perdue.
    Le contexte du modèle wake word n'est pas alimenté pendant la réponse.
+   Réveils manqués à volume normal signalés : exécuter le nouveau diagnostic
+   avant de changer le gain, le seuil ou la patience.
 4. **Défaillances physiques et délais** : tester périphérique absent ou
    déconnecté, sortie indisponible, Ollama réellement arrêté et modèle absent.
    Les limites STT comptent l'audio reçu, pas une échéance murale indépendante

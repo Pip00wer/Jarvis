@@ -11,7 +11,7 @@ Prérequis : Windows x64, Python 3.14 via `uv`, microphone, sortie audio et
 
 ```powershell
 uv sync
-ollama pull llama3.2:latest
+ollama pull qwen3:8b
 uv run --no-sync python -m jarvis.prepare_models
 ```
 
@@ -56,9 +56,13 @@ Le premier démarrage peut donc prendre quelques secondes.
 - **STT :** Whisper sur CPU en `int8`, chargé depuis un chemin local avec
   `local_files_only=True`. Un tokenizer absent est refusé avant le chargement
   pour éviter son téléchargement de secours.
-- **LLM :** `llama3.2:latest` sur `http://127.0.0.1:11434`, sans proxy
+- **LLM :** `qwen3:8b` sur `http://127.0.0.1:11434`, sans proxy
   d'environnement ni suivi de redirections. Les métadonnées doivent décrire
-  un modèle GGUF sans référence à un modèle/hôte distant.
+  un modèle GGUF sans référence à un modèle/hôte distant. Réflexion désactivée
+  (`think=False`), température zéro et graine 42 pour un routage plus stable.
+  Le téléchargement initial représente environ 5,2 Go. Sur la RTX 3080 de
+  10 Go testée, Ollama indique 5,6 Go chargés, entièrement sur GPU, avec un
+  contexte de 4 096 tokens ; mémoire et latence dépendent de la machine.
 - **Confidentialité :** les captures microphone restent en mémoire, sans
   écriture automatique de `voice/test.wav`. Les transcriptions et réponses
   restent affichées dans la console. Une ancienne capture créée avant cette
@@ -233,11 +237,75 @@ périphérique et `Ctrl+C`. Mesurer la latence à froid puis à chaud.
 
 ## Diagnostic
 
+### Microphone et réveils manqués
+
+Arrêter Jarvis avant le diagnostic pour ne pas partager le microphone.
+Lister les périphériques ne capture aucun audio :
+
+```powershell
+uv run --offline --no-sync python -m jarvis.diagnose_audio --list-devices
+uv run --offline --no-sync python -m jarvis.diagnose_audio --duration 30
+```
+
+Le diagnostic utilise le modèle wake word local, son seuil actuel de 0,5 et
+sa patience de deux fenêtres. Aucun audio n'est sauvegardé et aucun modèle
+de langage n'est appelé. Pendant les cinq premières secondes, rester
+silencieux ; dire ensuite « Salut Jarvis » cinq fois à volume normal, en
+espaçant les essais de trois secondes ; finir par des phrases sans wake word.
+
+Chaque seconde, la console affiche le niveau RMS et la crête en **dBFS**
+(plus proche de zéro = plus fort), le taux de saturation, le score brut maximal
+du wake word et la proportion de trames acceptées par le filtre de parole
+utilisé pour la transcription. Ce dernier filtre ne commande pas le wake word.
+Le bilan compte les réveils et les débordements audio.
+
+Pour comparer le même protocole avec une amplification logicielle de diagnostic :
+
+```powershell
+uv run --offline --no-sync python -m jarvis.diagnose_audio --duration 30 --gain 2
+```
+
+Le gain amplifie aussi le bruit : il n'améliore pas le rapport signal/bruit et
+peut saturer. Il est limité à ce diagnostic et ne modifie ni Windows ni Jarvis.
+Le wake word de Jarvis utilise désormais un gain fixe de **2,5** (environ +8 dB).
+Le gain 2 avait amélioré les réveils lors des essais utilisateur ; cette hausse
+supplémentaire d'environ 1,9 dB reste à valider en usage réel, notamment pour
+la saturation et les faux réveils. Le diagnostic reste à gain 1 par défaut :
+utiliser `--gain 2.5` pour reproduire le réglage actuel. Le seuil 0,5 et la patience de
+deux fenêtres restent inchangés. Le gain ne s'applique pas à la capture Whisper
+ni à son filtre de parole ; il ne modifie aucun réglage de volume Windows.
+`--device 23`, par exemple, sélectionne un index de la liste ; les index peuvent
+changer selon la machine et ne sont pas mémorisés.
+
+Comparer les scores à volume normal, les réveils attendus et les faux réveils
+avant de modifier le seuil, la patience ou le gain en production. Un faible
+score peut aussi refléter les limites du modèle wake word personnalisé.
+La durée est bornée à 300 secondes (hors chargement du modèle et lecture audio
+éventuellement bloquée par le pilote). `Ctrl+C` ferme le flux.
+
+### Comparer les modèles de compréhension
+
+Le comparatif utilise des demandes synthétiques en français, sans consulter
+les notes personnelles ni exécuter les outils. Les modèles doivent être déjà
+installés dans Ollama ; le comparatif ne télécharge rien :
+
+```powershell
+uv run --offline --no-sync python -m jarvis.benchmark_models --models llama3.2:latest qwen3:8b --repeats 2
+```
+
+Il vérifie le routage vers les outils, leurs arguments et l'absence d'appel
+dans les cas négatifs, puis affiche la médiane des durées et le maximum
+(chargement inclus). Les demandes de conversation exigent seulement une réponse
+non vide sans outil : ce n'est pas une évaluation sémantique complète.
+La température est à zéro, la graine à 42 et `think=False` désactive le mode
+réflexion pour ce comparatif vocal. Chaque appel est limité à 512 tokens.
+Un échec de cas ou une erreur retourne un code de sortie non nul.
+
 - **Modèle absent ou vide :** relancer la préparation explicite. Pour un
   modèle corrompu non vide, déplacer le fichier concerné hors du répertoire
   des modèles puis relancer la préparation ; ne pas effacer tout le cache.
 - **Ollama inaccessible :** vérifier qu'il est lancé sur le port local 11434.
-  Modèle absent : exécuter explicitement `ollama pull llama3.2:latest`.
+  Modèle absent : exécuter explicitement `ollama pull qwen3:8b`.
 - **Modèle distant refusé :** utiliser le modèle local prévu, pas un modèle
   Ollama relayé vers le cloud.
 - **Microphone/sortie indisponible :** vérifier les périphériques par défaut
