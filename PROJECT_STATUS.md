@@ -1,191 +1,223 @@
 # État du projet Jarvis
 
-Dernière vérification : **26 octobre 2026**.
+Dernière vérification : **27 octobre 2026**.
 
 ## Règles de suivi
 
-Mettre ce document à jour à la fin de chaque tâche importante : relire les
-fichiers concernés, noter les changements réellement effectués, les commandes
-de validation exécutées et les limites restantes. Ne pas transformer une
-recommandation en fonctionnalité réalisée.
+Mettre ce document à jour à la fin de chaque tâche importante : noter les
+changements réels, les commandes exécutées et les limites restantes.
+Ne pas transformer une recommandation en fonctionnalité réalisée.
 
-Les mentions « implémenté » et « testé automatiquement » ne signifient pas
-« validé sur le microphone et les services réels ». Une validation manuelle
-doit préciser son scénario et son résultat ; aucune n'est attestée ici.
+« Implémenté », « testé automatiquement avec modèles réels » et « validé au
+microphone » sont des preuves différentes. Les essais matériels rapportés
+par l'utilisateur sont consignés ci-dessous sans généraliser leurs résultats.
+
+Statut global : **chaîne locale implémentée et validée avec modèles/services
+réels sur audio synthétique ; échanges vocaux successifs et arrêt clavier
+confirmés par l'utilisateur ; essai Internet coupé reporté**.
 
 ## Architecture et technologies
 
-Projet Python pour Windows, organisé sous [src/jarvis](src/jarvis/).
-Python requis : `>=3.14`, selon [pyproject.toml](pyproject.toml).
-Gestion du projet avec `uv`, dépendances verrouillées dans [uv.lock](uv.lock),
+Projet Python pour Windows x64, sous [src/jarvis](src/jarvis/).
+Python requis : `>=3.14` ; environnement vérifié : **CPython 3.14.5**.
+Gestion avec `uv`, dépendances verrouillées dans [uv.lock](uv.lock),
 point d'entrée `jarvis = jarvis.main:main`.
 
 | Responsabilité | Module | Technologie et configuration actuelle |
 |---|---|---|
-| Orchestration synchrone et conversation | [main.py](src/jarvis/main.py) | Ollama, modèle `llama3.2:latest`, historique en mémoire |
-| Mot d'activation | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord, modèle ONNX `Salut_Jarvisse_20260601_005854.onnx` |
-| Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy, SciPy ; faster-whisper `small`, CPU, `int8`, français, `beam_size=5` |
-| Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1 et filtre RMS à 50 |
-| Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | edge-tts, voix `fr-FR-HenriNeural`, pygame-ce ; synthèse dépendante du réseau |
+| Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `llama3.2:latest`, historique en mémoire borné |
+| Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
+| Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
+| Mot d'activation | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, modèle ONNX personnalisé fourni dans le dépôt |
+| Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; faster-whisper `small`, CPU `int8`, français, `beam_size=5` |
+| Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50 |
+| Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | Piper 1.8.0 sur CPU, `fr_FR-siwis-medium`, WAV en mémoire et pygame-ce |
 | Outils Windows | [application.py](src/jarvis/tools/application.py) | pywin32/COM, raccourcis du menu Démarrer, `os.startfile` |
-| Heure et sortie de Jarvis | [time.py](src/jarvis/tools/time.py), [shutdown.py](src/jarvis/tools/shutdown.py) | Bibliothèque standard |
+| Heure et sortie de Jarvis | [time.py](src/jarvis/tools/time.py), [shutdown.py](src/jarvis/tools/shutdown.py) | Bibliothèque standard ; aucune extinction de Windows |
 
-`av` est également déclaré dans les dépendances, avec la contrainte `<19`.
-Les modèles Whisper et OpenWakeWord sont chargés au premier besoin et conservés
-en mémoire ; pygame initialise son mixer au premier appel à `speak`.
+Edge TTS et ses dépendances spécifiques ont été retirés. `httpx`, déjà utilisé
+par Ollama, est maintenant déclaré directement pour les contrôles HTTP locaux
+et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
+`av<19` et les autres dépendances existantes sont conservés.
 
-## Fonctionnalités implémentées
+## Fonctionnement implémenté
 
-- Cycle : attente de « Salut Jarvis » → invite « Je vous écoute » → capture →
-  transcription → traitement local de la sortie ou requête Ollama → outils
-  éventuels → réponse vocale → retour en veille.
-- Mot d'activation : audio mono à 16 kHz, blocs de 1 280 échantillons (80 ms),
-  seuil de 0,5 et `patience=2` transmis à OpenWakeWord. Après déclenchement, le
-  réarmement exige cinq scores bruts consécutifs `<=0,3` (400 ms d'audio reçu).
-- Capture STT : blocs de 320 échantillons (20 ms), pré-buffer de 500 ms,
-  confirmation de parole sur trois blocs, arrêt après 1,5 seconde de silence.
-  Attente initiale limitée à 10 secondes d'audio et fichier enregistré limité
-  à 20 secondes d'audio, pré-buffer compris.
-- Absence de parole : retour `None`, sans transcription ni appel Ollama.
-  Une transcription vide ne déclenche pas Ollama.
+- Démarrage : vérification des fichiers non vides, compatibilité des réglages
+  microphone, présence d'un modèle Ollama local, chargement des modèles et
+  initialisation du mixer avant l'annonce de disponibilité.
+- Cycle : attente de « Salut Jarvis » → « Je vous écoute » → capture →
+  transcription → sortie locale ou Ollama → outils éventuels → réponse vocale.
+- Wake word : mono 16 kHz, blocs de 1 280 échantillons, seuil 0,5,
+  `patience=2` ; réarmement après cinq scores bruts consécutifs `<=0,3`.
+- STT : blocs de 20 ms, pré-buffer de 500 ms, confirmation sur trois blocs,
+  arrêt après 1,5 seconde de silence, attente initiale de 10 secondes d'audio,
+  capture maximale de 20 secondes d'audio, pré-buffer compris.
+- Absence de parole ou transcription vide : aucun appel au LLM.
+- Capture microphone normalisée en tableau mono `float32`, passée directement
+  à Whisper : plus de nouvelle écriture automatique de `voice/test.wav`.
+- Piper garde la voix en mémoire et ne crée aucun fichier audio temporaire
+  pour parler. Les échecs de synthèse, de lecture et de nettoyage sont signalés.
+- Un échec TTS stoppe l'interaction au lieu de continuer silencieusement.
+  Les erreurs fatales renvoient le code 1 ; `Ctrl+C` termine avec nettoyage.
+  Le client HTTP Ollama et le mixer sont fermés en sortie.
 - Deux outils exposés au modèle : ouverture d'application et heure courante.
-  Les résultats sont renvoyés à Ollama ; les noms inconnus et exceptions
-  d'outils produisent un résultat d'erreur.
-- Sortie de Jarvis par phrase complète normalisée, notamment `exit`,
-  « arrête-toi », « quitte Jarvis » et « au revoir ». Ce module n'arrête pas Windows.
-- Gestion partielle des erreurs : capture débordée et certaines erreurs STT
-  permettent une nouvelle tentative ; `PortAudioError` ou `WakeWordError`
-  arrêtent la boucle avec un message console. Les exceptions d'inférence du
-  callback wake word sont remontées au thread principal.
-- `RequestError` et `ResponseError` d'Ollama sont signalées ; le tour concerné
-  est retiré de l'historique. La TTS affiche ses erreurs et retourne un booléen.
+  Les noms inconnus et exceptions sont retournés comme erreurs d'outils.
+- Historique limité à 20 demandes, message système conservé, suppression des
+  anciens tours complets sans séparer leurs échanges d'outils.
+- Cinq cycles d'outils exécutables au maximum par demande ; les appels du
+  cycle suivant sont refusés et consignés. Chaque génération a une limite
+  de 512 tokens, chaque requête un timeout HTTP de 60 secondes.
+- Erreur Ollama avant une action : retrait du tour échoué. Après une tentative
+  d'outil : trace conservée, avertissement sur l'action potentiellement effectuée,
+  aucune relance automatique. Une réponse vide du LLM est signalée.
+- Sortie par phrase entière normalisée, notamment « arrête-toi », « quitte
+  Jarvis », « au revoir » ou `exit`.
 
-Statut global : **prototype implémenté avec tests simulés ; validation de bout
-en bout sur matériel et services réels encore nécessaire**.
+## Fonctionnement local et confidentialité
 
-## Dernières modifications réalisées
+La préparation des modèles et des dépendances nécessite Internet. Ensuite :
 
-Les changements suivants sont présents dans le code vérifié :
+- Whisper reçoit un chemin local et `local_files_only=True`. La présence du
+  tokenizer est vérifiée avant le chargement pour empêcher son téléchargement
+  de secours par la bibliothèque.
+- Piper utilise le modèle français local, sans Edge TTS ni secours cloud.
+- Ollama est contacté uniquement sur `http://127.0.0.1:11434`, sans proxy
+  d'environnement ni suivi de redirections. Le contrôle brut de `/api/show`
+  refuse `remote_host`, `remote_model` et les formats autres que GGUF.
+  Le SDK installé ignorant les champs `remote_*`, ce contrôle utilise `httpx`.
+- Le lancement recommandé est `uv run --offline --no-sync jarvis` :
+  `uv` ne tente pas non plus de synchroniser les dépendances.
 
-1. Intégration de l'attente du wake word avant chaque capture et ajout de
-   l'invite vocale avant ouverture du flux STT.
-2. Remplacement du cooldown local par la validation OpenWakeWord et un
-   réarmement après scores bas ; extraction de `WakeWordGate` testable.
-3. Chargement différé des modèles et initialisation différée du mixer.
-4. Limites de capture, erreur explicite de débordement et traitement de `None`.
-5. Gestion de certaines erreurs microphone, STT, Ollama et du callback wake word.
-6. Reconnaissance des commandes de sortie par phrase entière plutôt que
-   sous-chaîne.
-7. Extension des tests à cinq fichiers ; documentation des limites d'écoute
-   dans [README.md](README.md).
-8. Création du présent suivi, sans modification du code applicatif.
+Ce dispositif n'est pas un pare-feu et ne contrôle pas le trafic propre au
+processus Ollama ou aux applications Windows ouvertes. Le test loopback ne
+surveille que les connexions du processus Python.
+
+Une ancienne capture `voice/test.wav` existait encore lors de la vérification.
+Elle n'a pas été supprimée sans accord. Les transcriptions et réponses sont
+toujours affichées en console ; l'historique conversationnel reste en mémoire.
 
 ## Tests exécutés et preuves
 
-### Exécution du 26 octobre 2026
-
-Commande réellement exécutée à la racine :
+### Baseline du 27 octobre, avant modifications
 
 ```powershell
 uv run --no-sync python -m unittest discover -s tests -v
 ```
 
-**Résultat : 15 tests exécutés, 15 réussis, aucun échec ni erreur.**
-L'option `--no-sync` utilise l'environnement existant sans synchronisation
-des dépendances. Les sorties accentuées sont mal rendues dans le terminal
-de cette exécution, sans faire échouer les tests.
+**15 tests réussis**, conformément à la baseline documentée le 26 octobre.
 
-| Fichier | Nombre | Ce que les tests vérifient |
+### Migration et validation du 27 octobre
+
+Commandes de préparation réellement exécutées :
+
+```powershell
+uv sync
+uv run --no-sync python -m jarvis.prepare_models
+```
+
+Piper installé et modèle français chargé sous CPython 3.14.5. Whisper a été
+préparé depuis les ressources déjà en cache ; le modèle Ollama local GGUF
+`llama3.2:latest` était déjà installé. Aucun `ollama pull` n'a été nécessaire.
+
+Commande de validation complète :
+
+```powershell
+$env:JARVIS_TEST_LOCAL_MODELS = "1"
+$env:JARVIS_TEST_OLLAMA = "1"
+uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q
+```
+
+**Résultat : 50 tests réussis, aucun échec ni test ignoré, en 20,305 secondes.**
+Il s'agit de 47 tests unitaires et 3 tests d'intégration opt-in. Aucune fuite
+de socket n'a été signalée lors de cette exécution finale.
+
+La suite standard a aussi été exécutée sans ces variables :
+**47 tests réussis, 3 tests d'intégration ignorés**, aucun échec.
+
+Vérifications supplémentaires réellement exécutées : `compileall -q src tests`,
+`uv lock --check` et `git diff --check` réussis. Les diagnostics Pylance du
+workspace ne contiennent aucune erreur ; il reste des informations sur des
+paramètres inutilisés. Git signale seulement sa conversion LF/CRLF habituelle
+pour les fichiers de dépendances.
+
+| Fichier | Tests | Preuves principales |
 |---|---:|---|
-| [test_main.py](tests/test_main.py) | 4 | Ordre réveil/invite/capture, transcription vide, capture absente, reprise après une `RequestError` Ollama simulée et retrait du tour échoué |
-| [test_wake_word.py](tests/test_wake_word.py) | 5 | Porte logique de réarmement, score haut maintenu, nouveau déclenchement, paramètres transmis au modèle simulé, propagation d'une erreur du callback |
-| [test_speech_to_text.py](tests/test_speech_to_text.py) | 3 | Absence de parole, débordement, nombre d'échantillons maximal sauvegardé, avec limites réduites et écriture simulée |
-| [test_shutdown.py](tests/test_shutdown.py) | 2 | Phrases de sortie complètes et absence de correspondance dans certaines autres phrases |
-| [test_text_to_speech.py](tests/test_text_to_speech.py) | 1 | Initialisation du mixer à l'appel et retour `False` si le runner asynchrone simulé échoue |
+| [test_main.py](tests/test_main.py) | 17 | Ordre réveil/invite/capture, données absentes, erreurs capture/STT/transport, TTS fatale, sortie clavier, contrôles locaux, boucles bornées, historique et conservation des actions |
+| [test_wake_word.py](tests/test_wake_word.py) | 6 | Réarmement, interruption du relâchement, callback défaillant, simulateur `patience` corrigé et séquence avec pic isolé |
+| [test_speech_to_text.py](tests/test_speech_to_text.py) | 7 | Silence, débordement, fermeture du flux, limites, tableau mono normalisé, chargement local et tokenizer manquant |
+| [test_shutdown.py](tests/test_shutdown.py) | 2 | Sortie par phrases complètes |
+| [test_text_to_speech.py](tests/test_text_to_speech.py) | 10 | WAV en mémoire, voix réutilisée, chargement local, initialisation différée, erreurs explicites, WAV vide refusé, arrêt et nettoyage |
+| [test_prepare_models.py](tests/test_prepare_models.py) | 5 | Préparation réexécutable, téléchargements interrompus, tokenizer manquant, cache incomplet et fichiers vides |
+| [test_local_models.py](tests/test_local_models.py) | 3 | Modèles réels sans connexions réseau, lecture pygame virtuelle, orchestrateur avec Whisper/Ollama/Piper réels et connexions Python limitées au loopback |
 
-### Limites de ces preuves
+Un premier essai réel isolé a mesuré environ **3,40 s** de chargement Piper,
+**0,31 s** de synthèse pour une phrase de 5,58 s, **1,62 s** de chargement
+Whisper et **2,54 s** de transcription de ce WAV synthétique. Un essai
+d'intégration à chaud a synthétisé une autre phrase en **0,14 s**.
+Ce sont des observations ponctuelles, pas des garanties de performance ni
+des mesures de latence au microphone.
 
-- Aucun enregistrement réel, modèle ONNX/Whisper réel, appel réseau Ollama/TTS
-  ou lancement d'application n'est exercé par cette suite.
-- Le test du pic wake word fournit directement un score déjà filtré de zéro
-  à `WakeWordGate` : il ne valide pas le filtrage OpenWakeWord lui-même.
-- Le simulateur de `patience` accepte `all(recent_scores)` même avec un seul
-  score. Son test d'intégration peut donc déclencher dès le premier bloc ;
-  il vérifie les paramètres, mais pas l'exigence de deux blocs.
-- Les erreurs PortAudio et STT dans la boucle principale, la sortie par
-  interruption clavier, les appels d'outils, l'arrêt STT sur silence et le
-  nettoyage TTS ne sont pas couverts directement.
-- Aucune mesure de couverture ou de performance n'a été réalisée.
+Le vrai lanceur a également été exécuté avec un répertoire de modèles absent :
+message explicite, aucun démarrage de conversation et **code de sortie 1**
+observé.
 
-Lors de la tâche précédente, `compileall` et `git diff --check` ont réussi.
-Les diagnostics Pylance consultés n'avaient pas d'erreur, mais comportaient
-des paramètres inutilisés. Ces vérifications ne sont pas présentées comme
-réexécutées lors de la création de ce document.
+### Limites des preuves
 
-## Problèmes connus et limites confirmées
+- Les tests d'intégration utilisent des phrases synthétiques, une capture et
+  un réveil simulés et une sortie pygame virtuelle ; ils ne prouvent pas la
+  qualité d'écoute ni les vrais/faux réveils au microphone.
+- Les connexions sont interdites ou limitées au loopback par interception
+  dans le processus Python, pas par déconnexion physique d'Internet.
+- OpenWakeWord avertit que CUDA n'est pas disponible ; l'inférence réelle
+  sur CPU fonctionne. Aucun GPU n'est requis.
+- Le simulateur `patience` exige maintenant deux scores et teste quatre
+  blocs, mais ne reproduit pas tout le prétraitement du modèle réel.
+- Pas de mesure de couverture, de test d'endurance ou de benchmark complet.
 
-- **Gestion d'erreurs incomplète** : la boucle n'intercepte explicitement
-  que `RequestError`/`ResponseError` pour Ollama. Les erreurs de transport
-  réelles et les autres exceptions doivent être caractérisées et testées.
-  L'absence du modèle wake word lève `FileNotFoundError` hors des exceptions
-  traitées dans `main`. Aucun traitement explicite de `KeyboardInterrupt`.
-- **Échecs TTS peu exploitables** : `speak` retourne un booléen ignoré par
-  `main`; une erreur de nettoyage n'annule pas nécessairement un succès.
-  Certaines erreurs de suppression du MP3 temporaire sont ignorées.
-- **Contexte après actions** : supprimer le tour Ollama après une erreur ne
-  peut pas annuler une application déjà ouverte par un outil. L'historique
-  pourrait perdre la trace d'une action effectuée avant cette erreur.
-- **Boucles non bornées partout** : historique conversationnel et boucle
-  d'appels d'outils sans limite applicative explicite ; les limites STT
-  comptent l'audio reçu, pas un délai mural indépendant d'une lecture bloquée.
-- **Audio discontinu** : le microphone wake word se ferme avant l'invite TTS ;
-  le microphone STT s'ouvre ensuite. Le pré-buffer STT ne récupère pas une
-  commande prononcée pendant cette transition. Le modèle wake word conserve
-  son contexte et ne reçoit pas d'audio pendant la réponse.
-- **Actions Windows** : première correspondance partielle dans les raccourcis,
-  sans clarification d'ambiguïté ni confirmation imposée par le code.
-  La consigne de demande explicite est une description d'outil, pas un contrôle
-  d'autorisation indépendant du modèle. Aucun outil destructif n'est exposé.
-- **Confidentialité** : la dernière capture est écrite dans `voice/test.wav`,
-  relatif au répertoire de lancement et remplacée à chaque commande. La TTS
-  dépend d'un service distant ; Jarvis n'est pas entièrement hors ligne.
-- **Paramètres et documentation** : réglages principalement dans le code ;
-  le README explique l'écoute mais pas encore l'installation complète,
-  les modèles requis ou les procédures de diagnostic.
+## Essais matériels rapportés par l'utilisateur
 
-## Vérifications manuelles restantes
+Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :
 
-À effectuer et consigner avant de déclarer la fiabilité réelle validée :
+- Les réponses vocales fonctionnent et Jarvis lui rend la parole après réponse.
+- Plusieurs échanges successifs ont été effectués, sans faux réveil observé.
+- L'arrêt avec `Ctrl+C` fonctionne.
 
-1. Mesurer vrais réveils et faux positifs dans le calme puis avec bruit ambiant,
-   relever les scores et vérifier une nouvelle invocation après réarmement.
-2. Tester des commandes après l'invite, puis immédiatement après le wake word ;
-   documenter les pertes éventuelles au changement de flux.
-3. Vérifier 10 secondes sans parole, arrêt sur silence et capture maximale ;
-   mesurer la latence totale et le coût du premier chargement Whisper.
-4. Tester microphone absent/déconnecté, sortie audio indisponible, TTS sans
-   réseau, Ollama arrêté ou modèle absent, et interruption clavier.
-5. Tester heure courante, ouverture d'une application demandée et nom ambigu ;
-   vérifier qu'une panne après appel d'outil ne conduit pas à répéter l'action.
-6. Confirmer les phrases de sortie sur de vraies transcriptions.
+Le nombre exact d'échanges, la durée de l'essai et les conditions sonores
+n'ont pas été précisés. Ce retour valide ces scénarios sur son matériel,
+pas l'absence générale de faux réveils ni un test d'endurance.
 
-Aucun résultat manuel positif n'a été collecté lors de cette tâche.
+L'essai avec Internet coupé est volontairement reporté. L'objectif prioritaire
+de l'utilisateur était de supprimer le recours aux services externes pendant
+les échanges ; Edge TTS est remplacé par Piper et Ollama utilise le modèle local.
+Aucun test automatique n'a été réexécuté pour cette mise à jour documentaire.
 
-## Prochaines tâches recommandées
+## Limites restantes et prochaines étapes
 
-1. **Corriger les lacunes de tests** : simulateur `patience` fidèle, séquence
-   complète sans déclenchement sur pic isolé, interruption d'une séquence de
-   relâchement, conservation de l'état entre deux attentes ; arrêt STT sur
-   silence, débordement et fermeture des flux vérifiés.
-2. **Compléter la gestion des défaillances réelles** : identifier les exceptions
-   de transport Ollama installées, tester les erreurs microphone/STT/TTS dans
-   l'orchestrateur, sortie clavier et modèle manquant. Préserver la trace des
-   outils déjà exécutés en cas de panne.
-3. **Valider au microphone avant réglages supplémentaires** : mesures de scores
-   et de latence, sans hausser arbitrairement le seuil ni réécrire l'audio.
-4. **Ensuite** : configuration minimale et guide d'installation, résolution
-   d'applications ambiguës et protections avant nouvelles actions sensibles.
-   Notes ou rappels locaux uniquement après stabilisation.
+1. **Validation complémentaire, sans urgence pour le test hors ligne** :
+   lorsque l'utilisateur le souhaite, couper Internet et reproduire les
+   échanges. Compléter les essais dans le bruit, l'heure, l'ouverture d'une
+   application demandée et la sortie par commande vocale. Les échanges
+   successifs et `Ctrl+C` sont déjà confirmés ci-dessus.
+2. **Choix de la voix** : Siwis est une voix initiale ; valider son rendu
+   subjectif et la prononciation des noms propres avant choix définitif.
+   Vérifier les licences et attributions avant redistribution.
+3. **Transitions audio** : le microphone wake word ferme avant l'invite,
+   le STT ouvre après ; une commande prononcée trop tôt peut être perdue.
+   Le contexte du modèle wake word n'est pas alimenté pendant la réponse.
+4. **Défaillances physiques et délais** : tester périphérique absent ou
+   déconnecté, sortie indisponible, Ollama réellement arrêté et modèle absent.
+   Les limites STT comptent l'audio reçu, pas une échéance murale indépendante
+   d'une lecture bloquée. Le timeout HTTP n'est pas un timeout global.
+5. **Actions Windows** : recherche par première correspondance partielle,
+   sans clarification d'ambiguïté ni contrôle d'autorisation indépendant du
+   modèle. Aucun outil destructif n'est exposé. Conserver cette restriction.
+   La conservation de la trace ne constitue pas un mécanisme d'idempotence
+   face à une nouvelle demande explicite ou à un nouvel appel du modèle.
+6. **Modèles corrompus** : la préparation réutilise les fichiers non vides ;
+   pour réparer un fichier corrompu, le déplacer puis relancer la préparation.
+7. **Avant de nouvelles fonctionnalités** : consigner les essais matériels,
+   mesurer la latence complète à froid/à chaud, puis seulement ajuster les
+   seuils ou traiter les ambiguïtés d'applications.
 
-Ne pas prioriser pour l'instant une réécriture, une interface graphique, une
-mémoire automatique persistante ou des commandes Windows destructives.
+Pas de réécriture, interface graphique, mémoire persistante automatique ou
+nouvel outil sensible ajouté dans cette étape.

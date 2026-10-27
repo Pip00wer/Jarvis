@@ -42,7 +42,7 @@ class WakeWordGateTests(TestCase):
 
     def test_wait_uses_model_patience_and_detects(self):
         wake_word._wake_word_gate.reset()
-        scores = iter([0.7, 0.8])
+        scores = iter([0.8, 0.1, 0.7, 0.8])
         model = type("FakeModel", (), {})()
         model.prediction_buffer = defaultdict(lambda: deque(maxlen=30))
 
@@ -59,7 +59,7 @@ class WakeWordGateTests(TestCase):
             model_scores = model.prediction_buffer[wake_word.MODEL_NAME]
             model_scores.append(score)
             recent_scores = list(model_scores)[-patience[wake_word.MODEL_NAME]:]
-            if all(
+            if len(recent_scores) == patience[wake_word.MODEL_NAME] and all(
                 value >= threshold[wake_word.MODEL_NAME]
                 for value in recent_scores
             ):
@@ -93,11 +93,24 @@ class WakeWordGateTests(TestCase):
             redirect_stdout(StringIO()),
             patch.object(wake_word, "_get_model", return_value=model),
             patch.object(wake_word.sd, "InputStream", side_effect=input_stream),
-            patch.object(wake_word.sd, "sleep", side_effect=sleep),
+            patch.object(wake_word.sd, "sleep", side_effect=sleep) as sleep_mock,
         ):
             wake_word.wait_for_wake_word()
 
         self.assertFalse(wake_word._wake_word_gate.armed)
+        self.assertEqual(sleep_mock.call_count, 4)
+
+    def test_high_score_interrupts_release_sequence(self):
+        self.assertTrue(self.gate.update(0.8, 0.8))
+        for _ in range(wake_word.RELEASE_FRAMES - 1):
+            self.assertFalse(self.gate.update(0.0, 0.2))
+        self.assertFalse(self.gate.update(0.8, 0.8))
+        self.assertEqual(self.gate.low_score_frames, 0)
+        for _ in range(wake_word.RELEASE_FRAMES - 1):
+            self.assertFalse(self.gate.update(0.0, 0.2))
+            self.assertFalse(self.gate.armed)
+        self.assertFalse(self.gate.update(0.0, 0.2))
+        self.assertTrue(self.gate.armed)
 
     def test_model_error_in_audio_callback_is_propagated(self):
         wake_word._wake_word_gate.reset()
