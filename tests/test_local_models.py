@@ -76,6 +76,20 @@ class LocalModelsTests(TestCase):
             finally:
                 tts.close()
 
+    def test_confirmation_with_real_french_transcription_without_network(self):
+        from jarvis import main
+
+        with (
+            patch("socket.socket.connect", side_effect=AssertionError("Réseau interdit")),
+            patch("socket.create_connection", side_effect=AssertionError("Réseau interdit")),
+            patch.object(main, "_say"),
+        ):
+            for text, accepted in (("Oui.", True), ("Non.", False)):
+                with self.subTest(text=text):
+                    audio = self.synthesize(text)
+                    with patch.object(main.stt, "record_audio", return_value=audio):
+                        self.assertEqual(main._confirm_application("Test"), accepted)
+
     @skipUnless(
         os.environ.get("JARVIS_TEST_OLLAMA") == "1",
         "Activer aussi JARVIS_TEST_OLLAMA=1 avec Ollama local disponible.",

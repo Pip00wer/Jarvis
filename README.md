@@ -87,6 +87,45 @@ Après une panne de communication survenant après une tentative d'outil,
 Jarvis garde la trace de l'appel et prévient que l'action a pu être effectuée.
 Il ne relance pas automatiquement cette action.
 
+## Contrôle des outils
+
+Le code autorise uniquement `get_current_time` et `open_application`, avec
+leurs arguments attendus. Les outils inconnus, les arguments supplémentaires
+ou les types invalides sont refusés avant toute exécution. Le modèle ne peut
+pas fournir un argument `confirmed` pour contourner l'autorisation.
+
+- **Heure :** consultation sans confirmation.
+- **Ouverture d'application :** Jarvis cherche d'abord dans les raccourcis du
+  menu Démarrer. Une correspondance exacte du nom est prioritaire ; sinon,
+  une correspondance partielle doit identifier une seule application.
+  Plusieurs raccourcis équivalents (même exécutable, arguments et répertoire
+  de travail) sont dédupliqués. Une ambiguïté est annoncée avec les noms
+  possibles et la question « Laquelle voulez-vous ouvrir ? » ; aucune
+  application n'est choisie arbitrairement.
+- **Autorisation vocale :** Jarvis annonce le nom résolu et demande :
+  « Voulez-vous ouvrir l'application … ? Répondez oui ou non. »
+  Attendre la fin de cette invite puis répondre, sans nouveau wake word.
+  Seul `oui` comme réponse complète (casse et ponctuation ignorées) autorise
+  ce lancement. Silence, `non`, réponse incertaine ou erreur d'écoute annulent
+  l'ouverture. Une commande de sortie complète termine Jarvis ; `Ctrl+C`
+  reste disponible.
+- **Exécution :** seul le raccourci résolu et confirmé est lancé, en conservant
+  ses arguments et son répertoire de travail. Les chemins/URL fournis comme
+  nom et les raccourcis vers autre chose qu'un fichier `.exe` existant sont
+  refusés. Les erreurs de recherche et de lancement sont signalées.
+- **Pas de réutilisation d'un accord :** un même nom (casse et espaces
+  normalisés) n'est traité qu'une fois par demande, y compris après un refus.
+  Une nouvelle demande exige une nouvelle confirmation.
+- **Résultat prononcé tel quel :** après une tentative d'ouverture, Jarvis
+  prononce le résultat réel de l'outil (lancée, annulée, introuvable ou
+  ambiguë) et termine la demande, sans reformulation par le modèle. Cela évite
+  les affirmations inexactes et les questions de relance inutiles.
+
+Ce contrôle ne reconnaît pas le locuteur et dépend de la transcription :
+il ne constitue ni une authentification, ni un sandbox pour l'application
+Windows lancée. Les raccourcis installés sont supposés fiables. Ajouter un
+nouvel outil nécessite de définir explicitement sa politique avant de l'autoriser.
+
 La voix Siwis sert de voix initiale : son rendu et sa prononciation sont à
 valider à l'écoute. Les réglages centraux sont dans
 [config.py](src/jarvis/config.py). Aucun GPU n'est requis.
@@ -98,6 +137,10 @@ commence. L'enregistrement s'arrête après 1,5 seconde de silence ou au bout de
 20 secondes au maximum. Si aucune parole n'est détectée, Jarvis revient en
 veille sans lancer la transcription.
 
+Quand la réponse de Jarvis se termine par un point d'interrogation, il écoute
+une seule fois la réponse, sans nouveau mot d'activation, avec les mêmes
+délais. Sans parole détectée, il revient silencieusement en veille.
+
 Une capture audio incomplète (débordement du tampon) est signalée et la commande
 peut être répétée. Les commandes de sortie ne sont reconnues que lorsqu'elles
 correspondent à une phrase complète, comme « arrête-toi » ou « exit ».
@@ -108,7 +151,7 @@ peuvent encore être perdus.
 
 ## Vérifications
 
-Tests unitaires, sans service ni matériel requis (les trois tests d'intégration
+Tests unitaires, sans service ni matériel requis (les quatre tests d'intégration
 restent ignorés par défaut) :
 
 ```powershell
@@ -132,7 +175,7 @@ Remove-Item Env:\JARVIS_TEST_OLLAMA
 Remove-Item Env:\JARVIS_TEST_LOCAL_MODELS
 ```
 
-Ce dernier test autorise uniquement les connexions loopback du processus
+Le test d'orchestration autorise uniquement les connexions loopback du processus
 Python. Le microphone et sa vérification sont simulés, le WAV d'entrée est
 synthétique et pygame utilise une sortie virtuelle : cela ne valide ni le
 microphone physique, ni les haut-parleurs, ni les vrais/faux réveils.

@@ -14,7 +14,8 @@ par l'utilisateur sont consignés ci-dessous sans généraliser leurs résultats
 
 Statut global : **chaîne locale implémentée et validée avec modèles/services
 réels sur audio synthétique ; échanges vocaux successifs et arrêt clavier
-confirmés par l'utilisateur ; essai Internet coupé reporté**.
+confirmés par l'utilisateur ; contrôle des outils avec confirmation vocale
+implémenté et testé automatiquement ; essai Internet coupé reporté**.
 
 ## Architecture et technologies
 
@@ -61,7 +62,27 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   Les erreurs fatales renvoient le code 1 ; `Ctrl+C` termine avec nettoyage.
   Le client HTTP Ollama et le mixer sont fermés en sortie.
 - Deux outils exposés au modèle : ouverture d'application et heure courante.
-  Les noms inconnus et exceptions sont retournés comme erreurs d'outils.
+  Une liste d'autorisation indépendante du modèle contrôle les noms, les
+  arguments attendus et leurs types avant exécution. Les outils inconnus,
+  arguments invalides et exceptions sont signalés et retournés au modèle.
+- L'heure reste sans confirmation. Chaque ouverture d'application exige
+  une nouvelle confirmation vocale après résolution du nom : seul « oui »
+  comme réponse entière autorise ce lancement. Silence, refus, réponse
+  incertaine et erreur d'écoute annulent l'ouverture. Aucun nouveau wake
+  word n'est nécessaire pendant cette confirmation.
+- Résolution des applications : nom exact prioritaire, sinon correspondance
+  partielle unique ; ambiguïté refusée. Les raccourcis équivalents sont
+  dédupliqués par cible, arguments et répertoire de travail. Seuls les
+  raccourcis vers des fichiers `.exe` existants sont retenus, sans nom
+  fourni sous forme de chemin ou d'URL. Le raccourci résolu est lancé
+  après confirmation pour conserver ses paramètres Windows.
+- Un même nom d'application, casse et espaces normalisés, ne peut être
+  traité qu'une fois pendant une demande, même après un refus. Une nouvelle
+  demande repart sans autorisation et exige un nouvel accord.
+- Après une tentative d'ouverture, le résultat réel de l'outil est prononcé
+  et termine la demande, sans reformulation par le modèle.
+- Une réponse de Jarvis terminée par « ? » ouvre une seule écoute de suivi
+  sans wake word ; sans parole, retour silencieux en veille.
 - Historique limité à 20 demandes, message système conservé, suppression des
   anciens tours complets sans séparer leurs échanges d'outils.
 - Cinq cycles d'outils exécutables au maximum par demande ; les appels du
@@ -174,6 +195,90 @@ observé.
   blocs, mais ne reproduit pas tout le prétraitement du modèle réel.
 - Pas de mesure de couverture, de test d'endurance ou de benchmark complet.
 
+## Contrôle des outils — validation du 27 octobre
+
+Politique choisie par l'utilisateur : confirmation vocale systématique avant
+chaque ouverture ; heure consultable sans confirmation. Le contrôle utilise
+la chaîne audio locale existante, sans dépendance supplémentaire.
+
+Fichiers applicatifs modifiés :
+[main.py](src/jarvis/main.py) pour le filtrage, la confirmation et les doublons ;
+[application.py](src/jarvis/tools/application.py) pour la résolution non ambiguë
+et l'autorisation obligatoire avant lancement.
+
+Commandes réellement exécutées après implémentation :
+
+```powershell
+uv run --offline --no-sync python -m unittest discover -s tests -q
+```
+
+**Résultat : 73 tests réussis, 4 intégrations ignorées, aucun échec**
+(77 tests découverts).
+
+```powershell
+$env:JARVIS_TEST_LOCAL_MODELS = "1"
+$env:JARVIS_TEST_OLLAMA = "1"
+uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -p test_local_models.py -v
+```
+
+**Résultat : 4 tests d'intégration réussis, aucun test ignoré, en 30,697 s.**
+Whisper a transcrit les WAV Piper « Oui. » et « Non. », avec respectivement
+autorisation et refus par le code, sans réseau. L'orchestrateur avec Ollama
+local et sortie audio virtuelle reste fonctionnel.
+
+| Fichier | Tests actuels | Vérifications ajoutées ou adaptées |
+|---|---:|---|
+| [test_application.py](tests/test_application.py) | 13 | Noms exacts/partiels, ambiguïtés, doublons, cibles et arguments différents, types de cibles refusés, confirmation avant lancement, refus et erreurs |
+| [test_main.py](tests/test_main.py) | 30 | Filtrage par défaut, arguments invalides dont fausse autorisation du modèle, confirmation indépendante, réponse entière, absence de parole, erreurs audio, sortie, absence de répétition et nouvelle autorisation par demande |
+| [test_local_models.py](tests/test_local_models.py) | 4 | Nouvelle validation des réponses courtes avec Piper et Whisper réels ; intégrations précédentes conservées |
+
+Le schéma réellement généré par le SDK Ollama pour `open_application` a été
+vérifié : seul `app_name`, chaîne obligatoire, est exposé ; aucun paramètre
+de confirmation n'est fourni au modèle.
+
+Une recherche réelle en lecture seule a résolu le raccourci « Steam » vers
+une cible `.exe`. **Aucune application n'a été lancée par ces validations** :
+les tests interceptent le lancement Windows. `compileall -q src tests` et
+`git diff --check` ont réussi ; Pylance n'a signalé aucune erreur, uniquement
+des informations sur des paramètres inutilisés.
+
+Validation manuelle restante pour ce lot : demander une ouverture, répondre
+« non », recommencer puis répondre « oui », et tester un nom ambigu.
+
+### Correctif après essai réel : relances et wake word
+
+Retour de l'utilisateur : après un premier « non », il a dû redire le wake
+word. Reproduction avec le modèle Ollama réel (`llama3.2`), lancement
+intercepté : après un refus, le modèle demandait « Puis-je vous aider avec
+autre chose ? » ou parlait à tort d'une « erreur » ; après un accord, il
+affirmait « Vous êtes connecté à Steam. Qu'est-ce que vous souhaitez faire ? ».
+Jarvis posait donc une question puis repartait en veille. Une consigne
+supplémentaire dans le prompt a été essayée sans effet mesurable, puis retirée.
+
+Correctif dans [main.py](src/jarvis/main.py) :
+- Après une tentative d'ouverture, Jarvis prononce le résultat réel de l'outil
+  et termine la demande sans rappeler le modèle.
+- Une réponse terminée par « ? » ouvre une seule écoute de suivi, sans wake
+  word ni « Je vous écoute » ; silence = retour en veille sans message.
+- [application.py](src/jarvis/tools/application.py) : une ambiguïté se termine
+  par « Laquelle voulez-vous ouvrir ? », ce qui active l'écoute de suivi.
+
+Tests réellement exécutés : suite standard **80 tests, 76 réussis,
+4 intégrations ignorées** ; intégrations avec `JARVIS_TEST_LOCAL_MODELS=1` et
+`JARVIS_TEST_OLLAMA=1` : **4 réussis**. `compileall` et `git diff --check` OK.
+Nouveaux tests : suivi sans wake word, silence pendant le suivi, sortie pendant
+le suivi, résultat de refus prononcé tel quel, ambiguïté suivie d'une écoute.
+Les tests de limite d'outils et de panne après action utilisent maintenant
+l'outil heure, l'ouverture concluant la demande dès son premier cycle.
+Après ce correctif, le 27 octobre 2026, l'utilisateur indique que le
+fonctionnement est satisfaisant (« ça fonctionne plutôt bien »).
+Les scénarios précis et le nombre d'essais ne sont pas détaillés :
+la clarification d'un nom ambigu reste à valider explicitement.
+La confirmation ne reconnaît pas le locuteur et reste dépendante de Whisper.
+Elle n'est pas une authentification ni un sandbox ; les raccourcis installés
+sont supposés fiables. De nouveaux outils exigent une politique explicite,
+ils ne sont pas autorisés par leur simple ajout au registre des fonctions.
+
 ## Essais matériels rapportés par l'utilisateur
 
 Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :
@@ -208,16 +313,18 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    déconnecté, sortie indisponible, Ollama réellement arrêté et modèle absent.
    Les limites STT comptent l'audio reçu, pas une échéance murale indépendante
    d'une lecture bloquée. Le timeout HTTP n'est pas un timeout global.
-5. **Actions Windows** : recherche par première correspondance partielle,
-   sans clarification d'ambiguïté ni contrôle d'autorisation indépendant du
-   modèle. Aucun outil destructif n'est exposé. Conserver cette restriction.
-   La conservation de la trace ne constitue pas un mécanisme d'idempotence
-   face à une nouvelle demande explicite ou à un nouvel appel du modèle.
+5. **Actions Windows** : la résolution refuse désormais les ambiguïtés et
+   le code impose une confirmation vocale. Tester cette nouvelle interaction
+   au microphone. Aucun outil destructif n'est exposé ; conserver cette
+   restriction. Le filtrage des répétitions porte sur le nom normalisé au sein
+   d'une demande, pas sur les alias différents d'une même application.
+   Une nouvelle demande exige une nouvelle confirmation et peut relancer
+   une application : il n'existe pas d'idempotence persistante.
 6. **Modèles corrompus** : la préparation réutilise les fichiers non vides ;
    pour réparer un fichier corrompu, le déplacer puis relancer la préparation.
 7. **Avant de nouvelles fonctionnalités** : consigner les essais matériels,
    mesurer la latence complète à froid/à chaud, puis seulement ajuster les
-   seuils ou traiter les ambiguïtés d'applications.
+   seuils ou améliorer le dialogue de clarification des applications ambiguës.
 
 Pas de réécriture, interface graphique, mémoire persistante automatique ou
 nouvel outil sensible ajouté dans cette étape.
