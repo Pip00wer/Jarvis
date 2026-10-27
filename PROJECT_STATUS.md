@@ -24,6 +24,9 @@ capture wake word et demande sur un flux continu implémentée et testée
 sur audio synthétique, fonctionnement confirmé par l'utilisateur ;
 tâches datées et suppression confirmée des notes/tâches implémentées,
 essais au microphone encore à effectuer ;
+contrôles multimédias Windows et volume par application implémentés ;
+retour utilisateur positif sur les commandes générales, réglages par application
+à essayer au microphone ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -45,6 +48,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50 |
 | Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | Piper 1.8.0 sur CPU, `fr_FR-siwis-medium`, WAV en mémoire et pygame-ce |
 | Outils Windows | [application.py](src/jarvis/tools/application.py) | pywin32/COM, raccourcis du menu Démarrer, `os.startfile` |
+| Volume et multimédia | [media.py](src/jarvis/tools/media.py) | Core Audio Windows général/par application via ctypes/COM, WM_APPCOMMAND via pywin32, sans dépendance supplémentaire |
 | Notes et tâches persistantes | [notes.py](src/jarvis/tools/notes.py) | SQLite standard, `%LOCALAPPDATA%\Jarvis\notes.sqlite3`, notes libres et tâches datées, suppression confirmée |
 | Heure et sortie de Jarvis | [time.py](src/jarvis/tools/time.py), [shutdown.py](src/jarvis/tools/shutdown.py) | Bibliothèque standard ; aucune extinction de Windows |
 
@@ -79,9 +83,11 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Un échec TTS stoppe l'interaction au lieu de continuer silencieusement.
   Les erreurs fatales renvoient le code 1 ; `Ctrl+C` termine avec nettoyage.
   Le client HTTP Ollama et le mixer sont fermés en sortie.
-- Onze outils exposés au modèle : ouverture d'application, heure courante,
+- Quatorze outils exposés au modèle : ouverture d'application, heure courante,
   ajout/lecture/recherche/suppression d'une note, ajout d'une tâche,
   programme du jour, consultation par date, liste des tâches et suppression d'une tâche.
+  S'y ajoutent le contrôle du volume général, du volume par application
+  et les commandes de lecture Windows.
   Une liste d'autorisation indépendante du modèle contrôle les noms, les
   arguments attendus et leurs types avant exécution. Les outils inconnus,
   arguments invalides et exceptions sont signalés et conservés dans l'historique.
@@ -118,6 +124,14 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   obligatoire. Pas de suppression groupée ; ambiguïté refusée. La base
   est fermée pendant l'écoute, puis la version confirmée est vérifiée
   avant suppression.
+- Multimédia : volume absolu, variation en points ou multiplication du niveau
+  réel, lecture du niveau, muet/rétablissement et commandes de lecture distinctes
+  (reprise, pause, suivant, précédent). Sans confirmation, arguments contrôlés,
+  résultats directs et même action non répétée dans une demande. Le mode muet
+  Windows coupe aussi la voix de Jarvis ; aucune restauration implicite.
+  Le volume par application ajuste toutes les sessions d'un même exécutable
+  sur la sortie par défaut, sans toucher au volume général. Une ambiguïté
+  entre exécutables différents ou une application absente n'entraîne aucun réglage.
 - Historique limité à 20 demandes, message système conservé, suppression des
   anciens tours complets sans séparer leurs échanges d'outils.
 - Cinq cycles d'outils exécutables au maximum par demande ; les appels du
@@ -753,6 +767,159 @@ Correction volontairement reportée à sa demande. À reprendre ultérieurement
 avec un exemple de demande et sa transcription avant d'adapter le traitement
 des dates. Aucun changement de code ni test relancé pour cette mise à jour
 documentaire.
+
+## Contrôles multimédias Windows — 27 octobre 2026
+
+Implémentation sur `feat/windows-media-controls`, sans commit ni push.
+Choix utilisateur : réglages absolus et relatifs, fractions naturelles, commandes
+de lecture et pas de confirmation pour ces actions réversibles.
+
+- [media.py](src/jarvis/tools/media.py) : Core Audio Windows pour le volume
+  du périphérique de sortie par défaut, rôle multimédia. Lecture et réglages
+  exacts sans simuler un nombre approximatif de touches volume. COM initialisé
+  et libéré par appel, interfaces relâchées même en cas d'erreur.
+- `control_volume` : niveau absolu 0–100 %, variations -100 à +100 points,
+  multiplication 0–2 du niveau actuel, muet, rétablissement, consultation.
+  Hausse/baisse simples de 10 points ; moitié 0,5, quart 0,25, réduction d'un
+  quart 0,75, double 2. Le résultat est borné et le niveau relu après réglage.
+- `control_playback` : WM_APPCOMMAND pause 47, reprise 46, bascule 14,
+  suivant 11, précédent 12. Fenêtre au premier plan, relais au shell Windows
+  si non traité ; timeout d'envoi d'une seconde. Pas de broadcast ni de
+  lecteur lancé. Pas de preuve de lecture : seul l'envoi est annoncé.
+- [main.py](src/jarvis/main.py) : exposition des deux outils, validation des
+  noms/types/plages et arguments exacts, valeur obligatoire pour set/scale,
+  consignes de routage pour les fractions et les négations. Exécution directe
+  sans confirmation ni reformulation LLM ; même action du même outil non
+  répétée au sein d'une demande, même après erreur.
+
+Limites : prise en charge des commandes par le lecteur à valider physiquement ;
+Windows et les applications choisissent le destinataire, pas de sélection
+Spotify ni de recherche de musique. Un lecteur peut ignorer une commande.
+Muet ou volume nul peut rendre Jarvis inaudible ; « rétablis le son » puis
+« mets le volume à 30 % » restent possibles au microphone. Changer le niveau
+ne retire pas le mode muet. Aucun démutage automatique pendant le TTS.
+Les erreurs Core Audio/COM et d'envoi sont annoncées explicitement.
+
+Lecture Core Audio réelle vérifiée sur cette machine, ainsi que l'écriture
+du niveau et du mode muet **à leurs valeurs initiales**, sans modification
+audible du réglage (100 %, non muet lors du contrôle). Aucune commande de
+lecture n'a été envoyée à un lecteur personnel pendant les tests.
+
+Vérifications :
+- [test_media.py](tests/test_media.py) : 15 tests, calculs et bornes,
+  lecture du niveau réel, mode muet, invalides sans accès Windows,
+  ABI et nettoyage COM, erreurs, codes de lecture distincts, timeout,
+  validation d'arguments, absence de confirmation, déduplication et résultats directs.
+- Suite standard via `uv run --offline --no-sync python -W error::ResourceWarning
+  -m unittest discover -s tests -q` : **192 tests, 180 réussis, 12 intégrations ignorées**.
+- Intégrations réelles : **12 tests réussis** avec
+  `JARVIS_TEST_LOCAL_MODELS=1` et `JARVIS_TEST_OLLAMA=1`, via
+  `uv run --offline --no-sync python -W error::ResourceWarning -m unittest
+  discover -s tests -p test_local_models.py -q`.
+  Le nouveau scénario Qwen vérifie 17 formulations (volumes, fractions,
+  lecture et négations/explications) avec tous les outils d'action simulés.
+  Aucune modification du volume et aucun lecteur personnel commandé par ces tests.
+- L'API réelle d'envoi des cinq commandes a été vérifiée sur une fenêtre
+  Windows privée, invisible et détruite après test, pas sur un lecteur actif.
+- Les intégrations antérieures Piper/Whisper/Ollama, notes et tâches restent
+  réussies. Les essais du nouveau lot au microphone restent à effectuer.
+- Compilation `compileall -q src tests` et `git diff --check` réussis.
+  Aucun diagnostic Pylance dans les modules modifiés ; seulement des
+  informations de paramètres de callback inutilisés dans les tests examinés.
+
+### Volume par application — 27 octobre 2026
+
+Après les commandes générales, l'utilisateur indique « c'est au top ».
+Ce retour est positif sans préciser chaque lecteur ni chaque scénario.
+Il demande ensuite les mêmes opérations par application et choisit explicitement
+de régler ensemble toutes les sessions d'un même exécutable.
+
+Ajout de `control_app_volume` dans [media.py](src/jarvis/tools/media.py),
+sans dépendance ni changement de configuration :
+- Partage de l'activation Core Audio et des calculs avec le volume général.
+  Énumération des sessions du périphérique de sortie par défaut, rôle multimédia,
+  identification du processus par QueryFullProcessImageNameW, regroupement
+  par nom d'exécutable, casse et suffixe .exe ignorés.
+- Nom exact prioritaire, sinon portion unique ; plusieurs exécutables possibles
+  donnent une ambiguïté sans modification. Toutes les sessions actives ou
+  inactives non expirées d'un même nom sont ciblées ; sons système exclus.
+- Même choix de volume absolu, variation en points, multiplication de chaque
+  niveau réel, consultation et muet/rétablissement. Pas de confirmation.
+  Aucun secours vers le volume général ni lancement d'application.
+- Ressources COM et handles de processus fermés y compris en cas d'erreur.
+  Une impossibilité d'identifier une session arrête l'énumération avant les
+  changements ; seuls les processus disparus sont ignorés avec diagnostic.
+- Un échec pendant un lot interrompt les sessions restantes et prévient
+  explicitement d'une éventuelle modification partielle, sans faux succès
+  ni réessai. Déduplication orchestrateur par outil/action/application normalisée,
+  sans empêcher de régler deux applications distinctes dans une demande.
+
+Les tests réels ont aussi révélé deux changements de routage de Qwen avec
+le nouvel outil : un niveau actuel inventé sans appel et une demande de date
+formulée sans question, donc sans écoute de suivi. Les consignes ont été
+précisées : consultation du volume obligatoirement via get et question de
+clarification terminée par « ? ». Ces deux scénarios passent à nouveau.
+
+Vérifications réellement exécutées :
+- Suite standard via `uv run --offline --no-sync python -W error::ResourceWarning
+  -m unittest discover -s tests -q` : **205 tests, 192 réussis, 13 ignorés**.
+- [test_media.py](tests/test_media.py) : **27 tests réussis**, incluant
+  plusieurs sessions à niveaux différents, mode muet, isolation des autres
+  applications et du volume général, priorité exacte, ambiguïté, absence,
+  arguments invalides, échec partiel, ABI ISimpleAudioVolume et nettoyage.
+- Avec `JARVIS_TEST_LOCAL_MODELS=1` et `JARVIS_TEST_OLLAMA=1` :
+  **13 intégrations réussies**, via
+  `uv run --offline --no-sync python -W error::ResourceWarning -m unittest
+  discover -s tests -p test_local_models.py -q`.
+  Le routage Qwen vérifie désormais 25 formulations multimédias, dont
+  8 ajoutées pour les applications et une négation ; les outils d'action
+  sont simulés, aucune application personnelle n'est réglée.
+- Session native privée à GUID aléatoire : niveau 25 %, réduction de moitié,
+  muet et rétablissement vérifiés réellement, sans flux sonore personnel.
+  Énumération et lecture des sessions existantes vérifiées en lecture seule.
+- Compilation `compileall -q src tests` et `git diff --check` réussis.
+  Aucun diagnostic Pylance dans les deux modules modifiés ; seulement des
+  informations sur des paramètres de callback inutilisés dans les tests examinés.
+
+Limites : sortie par défaut uniquement, pas de volume d'onglet ou d'appel
+séparé, pas d'alias commerciaux arbitraires. Cibler python peut toucher
+Jarvis et d'autres programmes hébergés par cet exécutable. Le mode muet
+général reste indépendant de celui des applications. Le regroupement est
+un instantané : une nouvelle session créée ensuite n'est pas automatiquement
+réglée. Les sessions réglées ne sont pas annulées en cas d'échec ultérieur.
+Essai au microphone des commandes par application à effectuer.
+Aucun commit ni push pour cette extension.
+
+### Correction des refus de lecture sans appel d'outil
+
+L'utilisateur signale un refus pour « Salut de Jervis, musique suivante »
+alors que YouTube Music joue dans Chrome, sans appel de control_playback.
+Reproduction avec Qwen réel et les outils déclarés : le modèle demande
+inutilement de préciser le lecteur ; « Musique suivante » seule appelle
+correctement l'outil. Il s'agit donc d'un refus de routage observé, pas
+d'une preuve d'échec de WM_APPCOMMAND.
+
+Le prompt précise que les demandes courtes, même précédées d'une salutation
+mal transcrite, doivent utiliser control_playback. Le modèle ne connaît pas
+l'état du lecteur et ne doit pas exiger une musique déjà lancée ou un nom
+d'application. Nommer YouTube Music/Chrome conserve le routage Windows,
+sans sélection d'onglet. Les négations et explications restent sans action.
+
+Vérifications après correction :
+- Suite standard : **205 tests, 192 réussis, 13 intégrations ignorées**.
+- Suite locale complète avec les deux variables d'intégration activées :
+  **13 tests réussis**, dont le routage réel Qwen sur **33 formulations
+  multimédias** avec tous les outils d'action simulés.
+- Huit cas ajoutés : demandes courtes, transcription rapportée, YouTube
+  Music/Chrome, négation et explication.
+- Avertissement ONNX : fournisseur CUDA indisponible, exécution CPU disponible ;
+  les tests passent.
+
+L'envoi Windows n'est pas modifié. Après correction, l'utilisateur confirme
+le 27 octobre 2026 que les commandes fonctionnent avec YouTube Music dans
+Chrome. Le fonctionnement pendant une partie de jeu reste à essayer.
+L'utilisateur autorise la publication du lot multimédia et de sa correction
+sur la branche feat/windows-media-controls.
 
 ## Essais matériels rapportés par l'utilisateur
 

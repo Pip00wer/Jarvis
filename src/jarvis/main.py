@@ -10,7 +10,7 @@ from jarvis.config import (
     OLLAMA_HOST, OLLAMA_MODEL, PIPER_CONFIG, PIPER_MODEL,
     WHISPER_FILES, WHISPER_MODEL, require_files,
 )
-from jarvis.tools import application, notes, time, shutdown
+from jarvis.tools import application, media, notes, time, shutdown
 from jarvis.voice import INFERENCE_ERRORS
 from jarvis.voice import speech_to_text as stt
 from jarvis.voice import text_to_speech as tts
@@ -92,7 +92,12 @@ available_functions = {
     "get_tasks": notes.get_tasks,
     "get_tasks_for_date": notes.get_tasks_for_date,
     "delete_task": delete_task,
+    "control_volume": media.control_volume,
+    "control_app_volume": media.control_app_volume,
+    "control_playback": media.control_playback,
 }
+
+MEDIA_TOOLS = {"control_volume", "control_app_volume", "control_playback"}
 
 MEMORY_TOOLS = {
     "add_note", "get_recent_notes", "search_notes", "delete_note",
@@ -191,6 +196,9 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
         "get_tasks": set(),
         "get_tasks_for_date": {"due_date"},
         "delete_task": {"selector"},
+        "control_volume": {"action"},
+        "control_app_volume": {"app_name", "action"},
+        "control_playback": {"action"},
     }
     if (function_name not in expected_arguments
             or function_name not in available_functions):
@@ -201,6 +209,9 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
     if set(arguments) != expected and not (
         function_name in {"get_tasks", "get_tasks_for_date"}
         and set(arguments) == expected | {"offset"}
+    ) and not (
+        function_name in {"control_volume", "control_app_volume"}
+        and set(arguments) == expected | {"value"}
     ):
         return f"Erreur : arguments invalides pour {function_name} ; attendus : {sorted(expected)}."
     if function_name == "open_application":
@@ -234,6 +245,22 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
         offset = arguments["offset"]
         if type(offset) is not int or not 0 <= offset <= 100000:
             return "Erreur : offset doit être un entier entre 0 et 100000."
+    if function_name in {"control_volume", "control_app_volume"}:
+        if function_name == "control_app_volume":
+            try:
+                media.normalize_app_name(arguments["app_name"])
+            except ValueError as error:
+                return f"Erreur : {error}"
+        if arguments["action"] in ("set", "scale") and "value" not in arguments:
+            return "Erreur : une valeur explicite est requise pour régler ou multiplier le volume."
+        try:
+            media.validate_volume(arguments["action"], arguments.get("value", 10))
+        except ValueError as error:
+            return f"Erreur : {error}"
+    if function_name == "control_playback":
+        action = arguments["action"]
+        if not isinstance(action, str) or action not in media.PLAYBACK_COMMANDS:
+            return "Erreur : commande de lecture inconnue."
     return None
 
 
@@ -277,9 +304,40 @@ SYSTEM_PROMPT = (
     "« Ce matin », « cet après-midi », « cette après-midi » et « ce soir » "
     "désignent aujourd'hui : add_task accepte ces expressions telles quelles, "
     "sans gérer d'heure ni de rappel. "
-    "Sans date ou contenu clair, demande une précision. "
+    "Sans date ou contenu clair, demande une précision avec une question "
+    "terminée par un point d'interrogation pour ouvrir l'écoute de suivi. "
     "Ne transforme pas les anciennes notes en tâches automatiquement. "
     "Une tâche n'est ni un rappel automatique ni une notification."
+    " Pour une demande explicite de volume Windows, utilise control_volume, sans "
+    "confirmation : baisse le son = action change, value -10 ; monte le son = "
+    "change, 10 ; mets à 30 % = set, 30 ; baisse de 20 = change, -20 ; "
+    "réduis de moitié = scale, 0.5 ; réduis d'un quart = scale, 0.75 ; "
+    "mets au quart = scale, 0.25 ; double = scale, 2. "
+    "Ne calcule jamais toi-même à partir d'un ancien niveau : l'outil lit le niveau réel. "
+    "Coupe le son = mute ; rétablis le son = unmute ; niveau actuel = get, "
+    "sans value pour ces trois actions. "
+    "Pour la lecture multimédia, utilise control_playback : pause, play pour reprendre, "
+    "next ou previous. Pas de confirmation. Une pause n'est pas une bascule play_pause. "
+    "Une demande brève comme « musique suivante » ou « pause », même précédée "
+    "d'une salutation mal transcrite (« Salut de Jervis »), appelle cet outil. "
+    "Tu ne connais pas l'état du lecteur : ne prétends jamais qu'aucune musique "
+    "ne joue et ne demande pas de lancer une musique avant d'envoyer la commande. "
+    "Aucun nom de lecteur n'est requis : Windows transmet la commande au lecteur "
+    "multimédia. Si YouTube Music ou Chrome est nommé, utilise aussi control_playback, "
+    "sans choisir d'onglet ni garantir que ce lecteur précis recevra la commande. "
+    "Ne lance pas d'application et ne choisis pas de chanson avec ces outils. "
+    "Une négation, une hypothèse ou une demande d'explication n'autorise aucune action. "
+    "Ne réessaie pas une action multimédia après un résultat ou une erreur."
+    " Si l'utilisateur nomme une application pour son volume, utilise impérativement "
+    "control_app_volume avec app_name et les mêmes action/value, jamais control_volume : "
+    "« baisse Spotify » = app_name Spotify, action change, value -10 ; "
+    "« réduis Discord de moitié » = app_name Discord, action scale, value 0.5. "
+    "Toutes les sessions d'un même exécutable sont traitées, pas un onglet. "
+    "Une application absente ou ambiguë ne doit jamais provoquer un réglage du "
+    "volume général en secours. Aucun lancement d'application pour régler son volume."
+    " Pour connaître le volume actuel, appelle obligatoirement control_volume "
+    "avec action get, ou control_app_volume avec action get si une application "
+    "est nommée. Ne réponds jamais avec un niveau supposé ou une valeur d'exemple."
 )
 
 
@@ -414,6 +472,7 @@ def _run(client: ollama.Client) -> None:
         application_requests: set[str] = set()
         note_requests: set[str] = set()
         memory_requests: set[tuple[str, str]] = set()
+        media_requests: set[tuple[str, str, str]] = set()
 
         while True:
             try:
@@ -434,6 +493,9 @@ def _run(client: ollama.Client) -> None:
                         notes.get_tasks,
                         notes.get_tasks_for_date,
                         delete_task,
+                        media.control_volume,
+                        media.control_app_volume,
+                        media.control_playback,
                     ],
                 )
             except (ollama.RequestError, ollama.ResponseError,
@@ -482,6 +544,7 @@ def _run(client: ollama.Client) -> None:
                 notes_requested = False
                 memory_follow_up = False
                 consultation_only = True
+                media_requested = False
                 for tool_call in tool_calls:
                     function_name = tool_call.function.name
                     arguments = tool_call.function.arguments
@@ -491,6 +554,18 @@ def _run(client: ollama.Client) -> None:
                         consultation_only = False
                     if function_name in MEMORY_TOOLS:
                         notes_requested = True
+                    if function_name in MEDIA_TOOLS:
+                        media_requested = True
+                        if validation_error is None:
+                            target = (
+                                media.normalize_app_name(arguments["app_name"])
+                                if function_name == "control_app_volume" else ""
+                            )
+                            key = (function_name, arguments["action"], target)
+                            if key in media_requests:
+                                validation_error = "Erreur : commande multimédia déjà traitée ; non répétée."
+                            else:
+                                media_requests.add(key)
                     if validation_error is None and function_name in {"delete_note", "delete_task"}:
                         if re.search(
                             r"\b(?:toutes?|tous|l'ensemble)\b.*\b(?:notes?|tâches?)\b",
@@ -583,7 +658,7 @@ def _run(client: ollama.Client) -> None:
                         "content": str(result),
                     })
 
-                if application_attempted or notes_requested:
+                if application_attempted or notes_requested or media_requested:
                     answer = (
                         _present_consultation(client, user_input, executed_results)
                         if consultation_only else " ".join(executed_results)
@@ -592,7 +667,7 @@ def _run(client: ollama.Client) -> None:
                     print(f"JARVIS : {answer}")
                     _say(answer)
                     follow_up = memory_follow_up or (
-                        not notes_requested and answer.rstrip().endswith("?")
+                        not notes_requested and not media_requested and answer.rstrip().endswith("?")
                     )
                     if follow_up:
                         follow_up_source = source_input

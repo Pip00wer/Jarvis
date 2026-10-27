@@ -95,7 +95,8 @@ Il ne relance pas automatiquement cette action.
 
 Le code autorise uniquement `get_current_time`, `open_application`, `add_note`,
 `get_recent_notes`, `search_notes`, `delete_note`, `add_task`, `get_today_tasks`,
-`get_tasks`, `get_tasks_for_date` et `delete_task`, avec leurs arguments attendus.
+`get_tasks`, `get_tasks_for_date`, `delete_task`, `control_volume` et
+`control_app_volume` et `control_playback`, avec leurs arguments attendus.
 Les outils inconnus, les arguments supplémentaires
 ou les types invalides sont refusés avant toute exécution. Le modèle ne peut
 pas fournir un argument `confirmed` pour contourner l'autorisation.
@@ -135,6 +136,100 @@ nouvel outil nécessite de définir explicitement sa politique avant de l'autori
 La voix Siwis sert de voix initiale : son rendu et sa prononciation sont à
 valider à l'écoute. Les réglages centraux sont dans
 [config.py](src/jarvis/config.py). Aucun GPU n'est requis.
+
+## Volume et lecture multimédia Windows
+
+Ces commandes s'exécutent **sans confirmation**, uniquement sur demande.
+Exemples après « Salut Jarvis » ou directement à sa suite :
+
+- « Baisse le son. » / « Monte le son. » : moins/plus 10 points.
+- « Mets le volume à 30 %. »
+- « Baisse le volume de 20. » : moins 20 points.
+- « Réduis le son de moitié. » : multiplie le niveau actuel par 0,5.
+- « Réduis le volume d'un quart. » : conserve 75 % du niveau actuel.
+- « Mets le volume au quart. » : conserve 25 % du niveau actuel.
+- « Double le volume. »
+- « Quel est le volume actuel ? »
+- « Coupe le son. » / « Rétablis le son. »
+- « Mets la musique en pause. » / « Reprends la musique. »
+- « Passe au morceau suivant. » / « Reviens au morceau précédent. »
+- « Musique suivante. » / « Pause. » : les demandes courtes sont aussi acceptées.
+
+Le niveau est lu directement depuis le périphérique de sortie Windows par
+défaut (rôle multimédia) à chaque commande, pas depuis l'historique du modèle.
+Les modifications sont bornées entre 0 et 100 % et le niveau réellement
+retourné par Windows est annoncé. Une valeur absolue doit être entre 0 et 100,
+une variation entre -100 et 100, un multiplicateur entre 0 et 2.
+Par exemple, la moitié de 60 % donne 30 %, et une baisse de 10 points donne 50 %.
+
+Sans application nommée, il s'agit du **volume général Windows**.
+Le mode muet est distinct du niveau : régler le niveau ne rétablit pas le son.
+**Couper le son coupe aussi la voix de Jarvis** sur ce périphérique ; sa réponse
+reste dans la console. Dire « Salut Jarvis, rétablis le son » pour la réentendre.
+Jarvis ne désactive pas automatiquement le mode muet pour parler.
+
+La lecture utilise les commandes multimédias Windows `WM_APPCOMMAND`,
+transmises à la fenêtre au premier plan puis au shell si elle ne les traite pas.
+Il n'est pas nécessaire de préciser un lecteur ni son état de lecture :
+Jarvis envoie la commande demandée sans supposer qu'aucune musique ne joue.
+Nommer YouTube Music dans Chrome ne sélectionne pas cet onglet : le routage
+reste celui de Windows.
+Pause et reprise sont deux commandes distinctes, pas une bascule aveugle.
+Le lecteur doit les prendre en charge ; leur routage dépend des applications
+ouvertes. Aucun lancement de lecteur, choix de morceau ou intégration Spotify
+spécifique n'est fourni. Sans lecteur compatible, la commande peut rester
+sans effet : Jarvis annonce son **envoi**, pas une lecture effectivement vérifiée.
+L'envoi est limité à une seconde d'attente et ses erreurs sont signalées.
+
+Les résultats sont prononcés directement, sans reformulation ni nouvel appel
+au modèle. La même action du même outil n'est tentée qu'une fois par demande,
+même après une erreur ; une nouvelle demande peut la répéter.
+L'intention et les fractions sont interprétées par Qwen puis validées par
+le code. `pywin32` existant et `ctypes` standard suffisent ; aucune nouvelle
+dépendance, aucun service distant.
+
+### Volume d'une application
+
+On peut aussi cibler une application sans modifier le volume général :
+
+- « Baisse le son de Spotify. »
+- « Réduis Discord de moitié. »
+- « Mets le volume de Firefox à 30 %. »
+- « Coupe le son de Chrome. » / « Rétablis le son de Chrome. »
+- « Quel est le volume de Spotify ? »
+
+Les mêmes opérations sont disponibles, sans confirmation : niveau absolu,
+variation de 10 points par défaut ou du nombre demandé, fractions, mode muet
+et consultation. Chaque session est ajustée à partir de **son propre niveau
+actuel** : si deux sessions sont à 60 et 20 %, les réduire de moitié les
+fait passer à 30 et 10 %. Un niveau absolu fixe toutes les sessions au même niveau.
+
+Jarvis identifie les applications par le nom de leur exécutable : Spotify,
+Discord, Firefox, `chrome`, `msedge`… La casse et le suffixe `.exe` sont ignorés.
+Le nom exact est prioritaire ; sinon une portion du nom doit correspondre
+à une seule application. Si plusieurs exécutables correspondent, Jarvis annonce
+les possibilités et ne règle rien. Toutes les sessions du même nom d'exécutable
+sont traitées ensemble, y compris celles de plusieurs processus : pas de ciblage
+d'onglet, de fenêtre ou d'appel particulier.
+
+Le périmètre est le périphérique de sortie Windows **par défaut, rôle multimédia**.
+Une application routée vers une autre sortie n'est pas prise en charge.
+Une session doit déjà exister : si l'application est fermée ou absente du
+mélangeur, Jarvis le signale sans lancer l'application ni régler le volume
+général à sa place. Faire jouer du son peut créer la session ; une session
+inactive mais non expirée reste réglable. Les sons système ne sont pas ciblés.
+
+Le mode muet de l'application est distinct du mode muet général : rétablir
+Spotify ne retire pas le mode muet de Windows. Le volume de Jarvis reste
+inchangé sauf si tu cibles son propre exécutable, généralement `python.exe`,
+qui peut également héberger d'autres programmes Python.
+
+Le traitement de plusieurs sessions n'est pas une transaction Windows :
+si une session échoue en cours de réglage, Jarvis arrête et prévient que des
+sessions ont pu être modifiées, sans réessayer automatiquement.
+Une erreur d'identification ou d'accès aux sessions est signalée avant toute
+modification. Seuls les processus disparus identifiés comme tels sont ignorés,
+avec un diagnostic dans la console.
 
 ## Notes locales
 

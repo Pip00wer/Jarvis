@@ -612,6 +612,8 @@ class NotesOrchestrationTests(TestCase):
         self.assertEqual(tool_names, {
             "open_application", "get_current_time", "add_note", "get_recent_notes", "search_notes",
             "delete_note", "add_task", "get_today_tasks", "get_tasks", "get_tasks_for_date", "delete_task",
+            "control_volume", "control_playback",
+            "control_app_volume",
         })
 
     def test_chained_note_does_not_store_the_wake_word(self):
