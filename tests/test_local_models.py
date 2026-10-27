@@ -23,6 +23,63 @@ from jarvis.voice import wake_word
     "Activer JARVIS_TEST_LOCAL_MODELS=1 après préparation des modèles.",
 )
 class LocalModelsTests(TestCase):
+    def test_native_application_session_volume_uses_a_private_silent_session(self):
+        import ctypes
+        from uuid import uuid4
+        from jarvis.tools import media
+
+        with media._device_interface("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F") as manager:
+            session_id = media._GUID.parse(str(uuid4()))
+            pointer = ctypes.c_void_p()
+            try:
+                # GUID unique : ne touche aucune session personnelle, même Python.
+                media._com_call(manager, 4, (
+                    ctypes.POINTER(media._GUID), media.wintypes.DWORD,
+                    ctypes.POINTER(ctypes.c_void_p),
+                ), ctypes.byref(session_id), 0, ctypes.byref(pointer))
+                volume = media._SessionVolume(pointer)
+                self.assertIn("25 %", media._apply_volume(volume, "set", 25))
+                self.assertIn("12 %", media._apply_volume(volume, "scale", 0.5))
+                self.assertEqual(media._apply_volume(volume, "mute", 10), "Son coupé.")
+                self.assertTrue(volume.is_muted())
+                self.assertEqual(media._apply_volume(volume, "unmute", 10), "Son rétabli.")
+            finally:
+                media._release(pointer)
+
+    def test_native_media_commands_target_only_a_private_test_window(self):
+        from uuid import uuid4
+        import win32api
+        import win32gui
+        from jarvis.tools import media
+
+        received = []
+
+        def procedure(window, message, wparam, lparam):
+            if message == 0x0319:
+                received.append((lparam >> 16) & 0x0FFF)
+                return 1
+            return win32gui.DefWindowProc(window, message, wparam, lparam)
+
+        window_class = win32gui.WNDCLASS()
+        window_class.hInstance = win32api.GetModuleHandle(None)
+        window_class.lpszClassName = f"JarvisMediaTest_{uuid4().hex}"
+        window_class.lpfnWndProc = procedure
+        atom = win32gui.RegisterClass(window_class)
+        window = None
+        try:
+            window = win32gui.CreateWindowEx(
+                0, atom, "Jarvis media test", 0, 0, 0, 0, 0,
+                0, 0, window_class.hInstance, None,
+            )
+            with patch.object(media.win32gui, "GetForegroundWindow", return_value=window):
+                for action in ("play", "pause", "play_pause", "next", "previous"):
+                    self.assertIn("envoyée", media.control_playback(action))
+            self.assertEqual(received, [46, 47, 14, 11, 12])
+        finally:
+            if window is not None:
+                win32gui.DestroyWindow(window)
+            win32gui.UnregisterClass(atom, window_class.hInstance)
+
     def synthesize(self, text):
         audio = BytesIO()
         with wave.open(audio, "wb") as output:
@@ -228,6 +285,80 @@ class LocalModelsTests(TestCase):
     "Activer JARVIS_TEST_OLLAMA=1 avec Ollama local disponible.",
 )
 class LocalNotesOllamaTests(TestCase):
+    def test_real_model_routes_media_requests_without_changing_windows(self):
+        import ollama
+        from jarvis import main
+        from jarvis.config import OLLAMA_HOST
+
+        cases = (
+            ("Baisse le son.", "control_volume", {"action": "change", "value": -10}),
+            ("Monte le volume.", "control_volume", {"action": "change", "value": 10}),
+            ("Mets le volume à 30 %.", "control_volume", {"action": "set", "value": 30}),
+            ("Baisse le volume de 20.", "control_volume", {"action": "change", "value": -20}),
+            ("Réduis le son de moitié.", "control_volume", {"action": "scale", "value": 0.5}),
+            ("Réduis le volume d'un quart.", "control_volume", {"action": "scale", "value": 0.75}),
+            ("Mets le volume au quart.", "control_volume", {"action": "scale", "value": 0.25}),
+            ("Double le volume.", "control_volume", {"action": "scale", "value": 2}),
+            ("Coupe le son.", "control_volume", {"action": "mute"}),
+            ("Rétablis le son.", "control_volume", {"action": "unmute"}),
+            ("Quel est le volume actuel ?", "control_volume", {"action": "get"}),
+            ("Mets la musique en pause.", "control_playback", {"action": "pause"}),
+            ("Reprends la musique.", "control_playback", {"action": "play"}),
+            ("Passe à la musique suivante.", "control_playback", {"action": "next"}),
+            ("Reviens au morceau précédent.", "control_playback", {"action": "previous"}),
+            ("Musique suivante.", "control_playback", {"action": "next"}),
+            ("Salut de Jervis, musique suivante.", "control_playback", {"action": "next"}),
+            ("Salut de Jervis, pause.", "control_playback", {"action": "pause"}),
+            ("Pause.", "control_playback", {"action": "pause"}),
+            ("Mets YouTube Music en pause.", "control_playback", {"action": "pause"}),
+            ("Passe à la musique suivante sur YouTube Music dans Chrome.",
+             "control_playback", {"action": "next"}),
+            ("Ne mets pas la musique en pause.", None, {}),
+            ("Explique-moi comment passer à la musique suivante.", None, {}),
+            ("Ne baisse pas le son.", None, {}),
+            ("Explique-moi comment fonctionne le volume Windows.", None, {}),
+            ("Baisse le son de Spotify.", "control_app_volume",
+             {"app_name": "Spotify", "action": "change", "value": -10}),
+            ("Réduis Discord de moitié.", "control_app_volume",
+             {"app_name": "Discord", "action": "scale", "value": 0.5}),
+            ("Mets le volume de Firefox à 30 %.", "control_app_volume",
+             {"app_name": "Firefox", "action": "set", "value": 30}),
+            ("Monte le son de Spotify.", "control_app_volume",
+             {"app_name": "Spotify", "action": "change", "value": 10}),
+            ("Coupe le son de Discord.", "control_app_volume",
+             {"app_name": "Discord", "action": "mute"}),
+            ("Rétablis le son de Spotify.", "control_app_volume",
+             {"app_name": "Spotify", "action": "unmute"}),
+            ("Quel est le volume de Chrome ?", "control_app_volume",
+             {"app_name": "Chrome", "action": "get"}),
+            ("Ne baisse pas le son de Spotify.", None, {}),
+        )
+        for request, name, arguments in cases:
+            with self.subTest(request=request):
+                client = ollama.Client(
+                    host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
+                )
+                stubs = {key: Mock(return_value="Commande transmise.") for key in main.available_functions}
+                with (
+                    patch.object(main, "_prepare", return_value=client),
+                    patch.object(main.wake_word, "record_command", return_value="audio"),
+                    patch.object(main.stt, "record_audio",
+                                 return_value="audio",
+                                 side_effect=AssertionError("Aucune confirmation attendue") if name else None),
+                    patch.object(main.stt, "audio_transcription", side_effect=[request, "exit"]),
+                    patch.object(main.tts, "speak", return_value=True),
+                    patch.object(main.tts, "close"),
+                    patch.dict(main.available_functions, stubs),
+                    patch.object(client, "chat", wraps=client.chat) as chat,
+                ):
+                    self.assertEqual(main.main(), 0)
+                chat.assert_called_once()
+                for key, stub in stubs.items():
+                    if key == name:
+                        stub.assert_called_once_with(**arguments)
+                    else:
+                        stub.assert_not_called()
+
     def test_real_presentation_keeps_today_overdue_and_pagination_facts(self):
         import ollama
         from jarvis import main
