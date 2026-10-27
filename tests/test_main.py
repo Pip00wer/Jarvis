@@ -273,7 +273,8 @@ class MainWakeWordTests(TestCase):
 
         def chat(**kwargs):
             snapshots.append(list(kwargs["messages"]))
-            self.assertEqual(kwargs["options"], {"num_predict": 512})
+            self.assertEqual(kwargs["options"], {"num_predict": 512, "temperature": 0, "seed": 42})
+            self.assertFalse(kwargs["think"])
             return self.response()
 
         self.client.chat.side_effect = chat
@@ -677,7 +678,7 @@ class StartupTests(TestCase):
             trust_env=False, follow_redirects=False,
         )
         main_module.httpx.post.assert_called_once_with(
-            "http://127.0.0.1:11434/api/show", json={"model": "llama3.2:latest"},
+            "http://127.0.0.1:11434/api/show", json={"model": main_module.OLLAMA_MODEL},
             timeout=60, trust_env=False, follow_redirects=False,
         )
         main_module.wake_word._get_model.assert_called_once()
@@ -704,3 +705,12 @@ class StartupTests(TestCase):
         main_module.httpx.post.assert_not_called()
         main_module.sd.check_input_settings.assert_not_called()
         main_module.tts.initialize.assert_not_called()
+
+    def test_comparison_model_uses_the_same_local_metadata_checks(self):
+        main_module._check_local_model("candidate:local")
+        main_module.httpx.post.assert_called_once_with(
+            "http://127.0.0.1:11434/api/show", json={"model": "candidate:local"},
+            timeout=60, trust_env=False, follow_redirects=False,
+        )
+        main_module.tts.initialize.assert_not_called()
+        main_module.sd.check_input_settings.assert_not_called()

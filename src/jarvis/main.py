@@ -135,16 +135,10 @@ SYSTEM_PROMPT = (
 )
 
 
-def _prepare() -> ollama.Client:
-    require_files((
-        PIPER_MODEL, PIPER_CONFIG, wake_word.WAKEWORD_PATH,
-        *(WHISPER_MODEL / name for name in WHISPER_FILES),
-    ))
-    sd.check_input_settings(channels=1, dtype="int16", samplerate=stt.RATE)
-    sd.check_input_settings(channels=1, dtype="float32", samplerate=wake_word.RATE)
+def _check_local_model(model: str) -> None:
     # Le SDK installé ignore les champs remote_* de /api/show.
     response = httpx.post(
-        f"{OLLAMA_HOST}/api/show", json={"model": OLLAMA_MODEL},
+        f"{OLLAMA_HOST}/api/show", json={"model": model},
         timeout=60, trust_env=False, follow_redirects=False,
     )
     response.raise_for_status()
@@ -155,6 +149,16 @@ def _prepare() -> ollama.Client:
     if (info.get("remote_host") or info.get("remote_model")
             or not isinstance(details, dict) or details.get("format") != "gguf"):
         raise RuntimeError("Ollama doit utiliser un modèle GGUF local, sans relais distant.")
+
+
+def _prepare() -> ollama.Client:
+    require_files((
+        PIPER_MODEL, PIPER_CONFIG, wake_word.WAKEWORD_PATH,
+        *(WHISPER_MODEL / name for name in WHISPER_FILES),
+    ))
+    sd.check_input_settings(channels=1, dtype="int16", samplerate=stt.RATE)
+    sd.check_input_settings(channels=1, dtype="float32", samplerate=wake_word.RATE)
+    _check_local_model(OLLAMA_MODEL)
     wake_word._get_model()
     stt._get_model()
     tts.initialize()
@@ -261,7 +265,8 @@ def _run(client: ollama.Client) -> None:
                 response = client.chat(
                     model=OLLAMA_MODEL,
                     messages=messages,
-                    options={"num_predict": MAX_RESPONSE_TOKENS},
+                    think=False,
+                    options={"num_predict": MAX_RESPONSE_TOKENS, "temperature": 0, "seed": 42},
                     tools=[
                         open_application,
                         time.get_current_time,
