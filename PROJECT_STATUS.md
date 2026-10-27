@@ -116,8 +116,10 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   recherche textuelle sans casse ni accents, cinq résultats maximum ; aucune
   modification ou mémoire automatique des conversations.
   Les consultations réussies sont présentées naturellement par le modèle
-  local, sans accès aux outils ; les actions et erreurs gardent leurs résultats
-  exacts. La ponctuation du contenu ou du résumé n'active pas l'écoute de suivi.
+  local, sans accès aux outils ; les réussites d'action connues sont accusées
+  brièvement, les détails restent dans la console et les messages d'outils.
+  Erreurs, annulations et ambiguïtés restent intégrales. La ponctuation du
+  contenu ou du résumé n'active pas l'écoute de suivi.
 - Tâches : date prévue locale et création UTC, table distincte dans la même
   base, sans conversion des notes existantes. Aujourd'hui et retards sont
   lus séparément ; liste générale paginée des tâches restant à faire.
@@ -1141,6 +1143,49 @@ détaillées dans les sections précédentes.
 Branche de publication : feat/task-completion-spoken-dates.
 La voix active reste Siwis ; aucune modification de voix n'est incluse.
 Les étapes suivantes restent le mode discret puis le lancement pratique Windows.
+
+## Réponses concises aux actions réussies — 27 octobre 2026
+
+Étape 3 : à la demande de l'utilisateur, les actions réussies ont désormais
+une réponse courte par défaut. Pas de détection de jeu ni de mode à activer.
+
+La présentation est déterministe dans main.py, sans nouvel appel au LLM :
+- « Note enregistrée », sans relire le contenu ;
+- ajout de tâche : « Tâche prévue le JJ/MM/AAAA », pour conserver le contrôle
+  de la date résolue ; achèvement : « Tâche terminée » ;
+- suppression : « Note supprimée » ou « Tâche supprimée », toujours après
+  la relecture et la confirmation existantes ;
+- lecture : « Commande pause envoyée » ou « Commande morceau suivant envoyée »,
+  sans annoncer un effet non vérifié sur le lecteur ;
+- réglage de volume par application : cible conservée, liste des sessions
+  abrégée, avertissement conservé si des sessions restent muettes.
+
+Le volume général conserve son pourcentage déjà court ; la lecture de volume
+(action get) garde tous les niveaux. Ouvertures et leurs confirmations
+restent inchangées. Les consultations naturelles, erreurs, refus, ambiguïtés,
+résultats inconnus et échecs partiels ne sont pas raccourcis. Les détails
+complets restent dans la console, les messages d'outils et les données locales.
+Dans un lot mixte, seules les réussites d'action reconnues sont abrégées.
+
+Validation finale : **242 tests standard, 224 réussis, 18 ignorés**.
+Tests des réussites brèves, conservation des dates/cibles et avertissements,
+erreurs inchangées, résultats inconnus intacts, lots mixtes et résultats
+complets dans la console et les messages d'outils. Compilation compileall
+et git diff --check réussis ; aucun diagnostic Pylance dans main.py.
+Les deux passages complets d'intégration ont montré une instabilité STT
+sur audio synthétique, sans changement du code audio : « vendredi prochain »
+transcrit « vendre dix prochains » lors du premier passage, puis « note »
+transcrit « natte » lors du second. Au second passage, les 17 autres
+intégrations réussissent ; le dernier test de note rejoué isolément avec
+Whisper et Qwen réels réussit aussi. Aucune tolérance ni règle STT modifiée
+pour masquer ces erreurs. Les assertions sont adaptées uniquement pour
+la nouvelle réponse brève et une majuscule autorisée dans les consultations.
+
+L'utilisateur confirme au microphone que les réponses courtes fonctionnent
+et autorise leur publication le 27 octobre 2026. La qualité de transcription
+reste une limite indépendante. Branche de publication :
+feat/concise-action-replies. Prochaine étape : lancement pratique sous
+Windows (étape 4).
 
 ## Essais matériels rapportés par l'utilisateur
 

@@ -583,6 +583,76 @@ class ToolValidationTests(TestCase):
         self.assertIsNone(main_module._validate_tool_call("get_completed_tasks", {"offset": 5}))
 
 
+class ActionReplyTests(TestCase):
+    def test_only_known_successes_are_shortened_without_another_model_call(self):
+        cases = (
+            ("add_note", {}, "Note 8 enregistrée : acheter du café ?", "Note enregistrée."),
+            ("add_note", {}, "Note 8 enregistrée : première ligne\nseconde ligne", "Note enregistrée."),
+            ("add_task", {}, "Tâche 8 prévue le 19/11/2026 : acheter un cadeau à Paul",
+             "Tâche prévue le 19/11/2026."),
+            ("complete_task", {}, "Tâche 8 terminée : acheter un cadeau à Paul", "Tâche terminée."),
+            ("delete_note", {}, "Note 8 supprimée.", "Note supprimée."),
+            ("delete_task", {}, "Tâche 8 supprimée.", "Tâche supprimée."),
+            ("control_playback", {"action": "pause"},
+             "Commande pause envoyée au lecteur multimédia.", "Commande pause envoyée."),
+            ("control_playback", {"action": "next"},
+             "Commande morceau suivant envoyée au lecteur multimédia.", "Commande morceau suivant envoyée."),
+        )
+        for name, arguments, result, expected in cases:
+            with self.subTest(tool=name, result=result):
+                self.assertEqual(main_module._action_reply(name, arguments, result), expected)
+                self.assertLessEqual(len(expected), 45)
+
+    def test_application_volume_successes_keep_target_and_mute_warning(self):
+        for action, sessions, expected in (
+            ("change", "Session 1 : Volume à 30 %. Session 2 : Volume à 10 %.",
+             "Volume de chrome.exe réglé."),
+            ("scale", "Session 1 : Volume à 30 %. Le son est coupé. Session 2 : Volume à 10 %.",
+             "Volume de chrome.exe réglé. Le son reste coupé sur certaines sessions."),
+            ("mute", "Session 1 : Son coupé. Session 2 : Son coupé.",
+             "Son coupé pour chrome.exe."),
+            ("unmute", "Session 1 : Son rétabli. Session 2 : Son rétabli.",
+             "Son rétabli pour chrome.exe."),
+        ):
+            with self.subTest(action=action):
+                self.assertEqual(main_module._action_reply(
+                    "control_app_volume", {"action": action},
+                    "chrome.exe, 2 session(s). " + sessions,
+                ), expected)
+
+    def test_errors_refusals_ambiguities_and_unrecognized_results_stay_exact(self):
+        cases = (
+            ("complete_task", "Tâche 8 déjà terminée : appeler Lucie. Aucune modification."),
+            ("complete_task", "Plusieurs tâches correspondent. Quel numéro veux-tu terminer ?"),
+            ("complete_task", "Aucune tâche à faire correspondante ; aucune modification."),
+            ("delete_task", "Suppression de la tâche 8 annulée."),
+            ("delete_task", "Tâche modifiée ou déjà supprimée ; aucune suppression effectuée par cette demande."),
+            ("control_playback", "Erreur pendant l'exécution : accès refusé"),
+            ("control_app_volume", "Nom ambigu : chrome.exe, chromium.exe. Aucun réglage effectué."),
+            ("control_app_volume", "Aucune session audio disponible. Aucun réglage effectué."),
+            ("control_app_volume", "Erreur pendant l'exécution : des sessions ont pu être modifiées."),
+            ("control_app_volume", "chrome.exe, 2 session(s). Session 1 : Volume à 30 %."),
+            ("add_note", "Résultat inconnu."),
+            ("add_note", "Erreur : Note 8 enregistrée : test"),
+        )
+        for name, result in cases:
+            with self.subTest(tool=name, result=result):
+                self.assertEqual(main_module._action_reply(name, {"action": "change"}, result), result)
+
+    def test_consultations_and_already_short_volume_results_are_not_shortened(self):
+        for name, arguments, result in (
+            ("control_volume", {"action": "get"}, "Volume à 30 %. Le son est coupé."),
+            ("control_volume", {"action": "change"}, "Volume à 20 %."),
+            ("control_app_volume", {"action": "get"},
+             "chrome.exe, 2 session(s). Session 1 : Volume à 30 %. Session 2 : Volume à 10 %."),
+            ("get_tasks_for_date", {}, "Tâches du 19/11/2026 :\nTâche 8 : acheter un cadeau à Paul"),
+            ("get_completed_tasks", {}, "Tâche 8 terminée : acheter un cadeau à Paul"),
+            ("open_application", {}, "Ouverture de « Spotify » annulée : confirmation absente ou refusée."),
+        ):
+            with self.subTest(tool=name):
+                self.assertEqual(main_module._action_reply(name, arguments, result), result)
+
+
 class NotesOrchestrationTests(TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -612,11 +682,11 @@ class NotesOrchestrationTests(TestCase):
             message=SimpleNamespace(content="", tool_calls=list(calls)),
         )
 
-    def test_add_is_persistent_and_spoken_verbatim_without_confirmation_or_follow_up(self):
+    def test_add_is_persistent_and_acknowledged_briefly_without_confirmation_or_follow_up(self):
         self.respond_with_tools(self.tool_call("add_note", {"content": "café ?"}))
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_called_once()
-        main_module.tts.speak.assert_any_call("Note 1 enregistrée : café ?")
+        main_module.tts.speak.assert_any_call("Note enregistrée.")
         self.assertIn("café ?", main_module.notes.get_recent_notes())
         self.assertEqual(main_module.stt.record_audio.call_count, 2)
         self.assertEqual(main_module.wake_word.record_command.call_count, 2)
@@ -628,6 +698,11 @@ class NotesOrchestrationTests(TestCase):
             "control_app_volume",
             "complete_task", "get_completed_tasks",
         })
+        tool_result = next(
+            message["content"] for message in self.client.chat.call_args.kwargs["messages"]
+            if isinstance(message, dict) and message.get("name") == "add_note"
+        )
+        self.assertEqual(tool_result, "Note 1 enregistrée : café ?")
 
     def test_completion_runs_once_without_confirmation_or_reformulation(self):
         main_module.notes.add_task("appeler Lucie", "demain")
@@ -640,10 +715,41 @@ class NotesOrchestrationTests(TestCase):
         self.client.chat.assert_called_once()
         self.assertEqual(main_module.stt.record_audio.call_count, 2)
         main_module.tts.speak.assert_any_call(
-            "Tâche 1 terminée : appeler Lucie Erreur : action déjà traitée ; non répétée."
+            "Tâche terminée. Erreur : action déjà traitée ; non répétée."
         )
         self.assertNotIn("Lucie", main_module.notes.get_tasks())
         self.assertIn("Lucie", main_module.notes.get_completed_tasks())
+
+    def test_media_acknowledgements_are_brief_but_console_and_tool_results_stay_complete(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Baisse Chrome et mets la musique en pause.", "exit",
+        ]
+        volume = "chrome.exe, 2 session(s). Session 1 : Volume à 30 %. Session 2 : Volume à 10 %."
+        playback = "Commande pause envoyée au lecteur multimédia."
+        self.respond_with_tools(
+            self.tool_call("control_app_volume", {"app_name": "Chrome", "action": "change", "value": -10}),
+            self.tool_call("control_playback", {"action": "pause"}),
+        )
+        with (
+            patch.dict(main_module.available_functions, {
+                "control_app_volume": Mock(return_value=volume),
+                "control_playback": Mock(return_value=playback),
+            }),
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(main_module.main(), 0)
+        main_module.tts.speak.assert_any_call(
+            "Volume de chrome.exe réglé. Commande pause envoyée."
+        )
+        output.assert_any_call(f"Résultat de control_app_volume : {volume}")
+        output.assert_any_call(f"Résultat de control_playback : {playback}")
+        messages = self.client.chat.call_args.kwargs["messages"]
+        details = [
+            message["content"] for message in messages
+            if isinstance(message, dict) and message.get("role") == "tool"
+        ]
+        self.assertEqual(details, [volume, playback])
+        self.client.chat.assert_called_once()
 
     def test_spoken_date_is_written_and_consulted_without_llm_date_conversion(self):
         main_module.stt.audio_transcription.side_effect = [
@@ -716,7 +822,7 @@ class NotesOrchestrationTests(TestCase):
         ]
         self.respond_with_tools(self.tool_call("add_note", {"content": "texte déformé"}))
         self.assertEqual(main_module.main(), 0)
-        main_module.tts.speak.assert_any_call("Note 1 enregistrée : café ?")
+        main_module.tts.speak.assert_any_call("Note enregistrée.")
         self.assertNotIn("Salut Jarvis", main_module.notes.get_recent_notes())
 
     def test_task_creation_uses_transcribed_date_and_today_list_is_real(self):
@@ -996,7 +1102,7 @@ class NotesOrchestrationTests(TestCase):
         )
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_called_once()
-        self.assertIn("Note 1 enregistrée", main_module.tts.speak.call_args_list[-2].args[0])
+        self.assertIn("Note enregistrée.", main_module.tts.speak.call_args_list[-2].args[0])
 
     def test_presentation_keeps_date_scope_when_model_omits_single_date(self):
         self.client.chat.return_value = SimpleNamespace(

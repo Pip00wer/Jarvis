@@ -652,7 +652,7 @@ class LocalNotesOllamaTests(TestCase):
                             self.assertIn(content, summary.casefold())
                         self.assertIn("retard", summary.casefold())
                     if request == "Qu'est-ce que j'ai à faire demain ?":
-                        result = next(text for text in spoken if "appeler Lucie" in text)
+                        result = next(text for text in spoken if "appeler lucie" in text.casefold())
                         self.assertIn(
                             f"{main.notes.resolve_due_date('demain'):%d/%m/%Y}", result,
                         )
@@ -703,7 +703,15 @@ class LocalNotesOllamaTests(TestCase):
                         and message.get("name") == tool_name for message in messages
                     ))
                     spoken = [call.args[0] for call in speak.call_args_list]
-                    self.assertTrue(any(
-                        expected_text in text and "café" in text.casefold() for text in spoken
-                    ), spoken)
+                    if tool_name == "add_note":
+                        self.assertIn("Note enregistrée.", spoken)
+                        saved = next(
+                            message["content"] for message in messages
+                            if isinstance(message, dict) and message.get("name") == "add_note"
+                        )
+                        self.assertIn("café", saved.casefold())
+                    else:
+                        self.assertTrue(any(
+                            expected_text in text and "café" in text.casefold() for text in spoken
+                        ), spoken)
             self.assertIn("café", main.notes.get_recent_notes().casefold())

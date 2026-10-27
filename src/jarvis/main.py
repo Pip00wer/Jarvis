@@ -113,6 +113,51 @@ CONSULTATION_TOOLS = {
 }
 
 
+def _action_reply(function_name: str, arguments: dict, result: str) -> str:
+    if function_name == "add_note" and re.fullmatch(
+        r"Note \d+ enregistrée : .+", result, flags=re.DOTALL,
+    ):
+        return "Note enregistrée."
+    if function_name == "add_task":
+        match = re.fullmatch(
+            r"Tâche \d+ prévue le (\d{2}/\d{2}/\d{4}) : .+", result, flags=re.DOTALL,
+        )
+        if match:
+            return f"Tâche prévue le {match[1]}."
+    if function_name == "complete_task" and re.fullmatch(
+        r"Tâche \d+ terminée : .+", result, flags=re.DOTALL,
+    ):
+        return "Tâche terminée."
+    if function_name in {"delete_note", "delete_task"} and re.fullmatch(
+        r"(?:Note|Tâche) \d+ supprimée\.", result,
+    ):
+        return "Note supprimée." if function_name == "delete_note" else "Tâche supprimée."
+    if function_name == "control_playback":
+        match = re.fullmatch(
+            r"Commande (reprise|pause|lecture/pause|morceau suivant|morceau précédent) "
+            r"envoyée au lecteur multimédia\.", result,
+        )
+        if match:
+            return f"Commande {match[1]} envoyée."
+    if function_name == "control_app_volume" and arguments.get("action") != "get":
+        match = re.fullmatch(
+            r"(.+?), (\d+) session\(s\)\. "
+            r"((?:Session \d+ : (?:Volume à \d+ %\.(?: Le son est coupé\.)?"
+            r"|Son coupé\.|Son rétabli\.)(?: |$))+)", result,
+        )
+        if match:
+            executable, count, sessions = match.groups()
+            if len(re.findall(r"Session \d+ :", sessions)) != int(count):
+                return result
+            action = arguments.get("action")
+            if action in {"mute", "unmute"}:
+                status = "Son coupé" if action == "mute" else "Son rétabli"
+                return f"{status} pour {executable}."
+            warning = " Le son reste coupé sur certaines sessions." if "Le son est coupé." in sessions else ""
+            return f"Volume de {executable} réglé." + warning
+    return result
+
+
 def _present_consultation(client: ollama.Client, request: str, results: list[str]) -> str:
     original = " ".join(results)
     date_scoped = any(result.startswith("Tâches du ") for result in results)
@@ -587,6 +632,7 @@ def _run(client: ollama.Client) -> None:
                     break
                 tool_rounds += 1
                 executed_results: list[str] = []
+                spoken_results: list[str] = []
                 application_attempted = False
                 notes_requested = False
                 memory_follow_up = False
@@ -717,6 +763,10 @@ def _run(client: ollama.Client) -> None:
                         if function_name == "open_application":
                             application_attempted = True
                     executed_results.append(str(result))
+                    spoken_results.append(
+                        _action_reply(function_name, arguments, str(result))
+                        if validation_error is None else str(result)
+                    )
                     print(f"Résultat de {function_name} : {result}")
 
                     messages.append({
@@ -728,7 +778,7 @@ def _run(client: ollama.Client) -> None:
                 if application_attempted or notes_requested or media_requested:
                     answer = (
                         _present_consultation(client, user_input, executed_results)
-                        if consultation_only else " ".join(executed_results)
+                        if consultation_only else " ".join(spoken_results)
                     )
                     messages.append({"role": "assistant", "content": answer})
                     print(f"JARVIS : {answer}")
