@@ -2,7 +2,9 @@ from contextlib import redirect_stdout
 from io import BytesIO
 from io import StringIO
 import os
+from pathlib import Path
 import socket
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
@@ -114,6 +116,8 @@ class LocalModelsTests(TestCase):
         open_application = Mock(side_effect=AssertionError("Lancement interdit dans ce test"))
         tts.close()
         with (
+            TemporaryDirectory() as directory,
+            patch.object(main.notes, "NOTES_DB_PATH", Path(directory) / "notes.sqlite3"),
             patch.dict(os.environ, {"SDL_AUDIODRIVER": "dummy"}),
             patch("socket.socket.connect", new=local_connect),
             patch("socket.getaddrinfo", new=local_resolve),
@@ -126,10 +130,91 @@ class LocalModelsTests(TestCase):
             }),
             redirect_stdout(output),
         ):
-            capture.return_value = self.synthesize("Dis simplement bonjour.")
+            capture.side_effect = [self.synthesize("Dis simplement bonjour."), KeyboardInterrupt]
             self.assertEqual(main.main(), 0, output.getvalue())
-        capture.assert_called_once_with()
+        self.assertIn(capture.call_count, (1, 2))
+        self.assertTrue(all(call.args == () for call in capture.call_args_list))
         open_application.assert_not_called()
         self.assertIn("JARVIS :", output.getvalue())
         self.assertGreaterEqual(len(connections), 2)
         print("Orchestrateur réel validé : STT, Ollama en loopback et TTS ; audio virtuel.")
+
+    @skipUnless(
+        os.environ.get("JARVIS_TEST_OLLAMA") == "1",
+        "Activer aussi JARVIS_TEST_OLLAMA=1 avec Ollama local disponible.",
+    )
+    def test_note_from_real_speech_transcription_is_saved_without_rewriting(self):
+        import ollama
+        from jarvis import main
+        from jarvis.config import OLLAMA_HOST
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(main.notes, "NOTES_DB_PATH", Path(directory) / "notes.sqlite3"),
+            patch.object(main, "_prepare", return_value=ollama.Client(
+                host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
+            )),
+            patch.object(main.wake_word, "wait_for_wake_word"),
+            patch.object(main.stt, "record_audio", side_effect=[
+                self.synthesize("Prends une note. Penser à acheter du café."),
+                KeyboardInterrupt,
+            ]),
+            patch.object(main.tts, "speak", return_value=True),
+            patch.object(main.tts, "close"),
+            patch.dict(main.available_functions, {
+                "open_application": Mock(side_effect=AssertionError("Lancement interdit")),
+            }),
+        ):
+            self.assertEqual(main.main(), 0)
+            result = main.notes.get_recent_notes()
+            self.assertIn("café", result.casefold())
+            self.assertNotIn("prends une note", result.casefold())
+
+
+@skipUnless(
+    os.environ.get("JARVIS_TEST_OLLAMA") == "1",
+    "Activer JARVIS_TEST_OLLAMA=1 avec Ollama local disponible.",
+)
+class LocalNotesOllamaTests(TestCase):
+    def test_real_model_routes_explicit_note_requests_to_persistent_tools(self):
+        import ollama
+        from jarvis import main
+        from jarvis.config import OLLAMA_HOST
+
+        with TemporaryDirectory() as directory, patch.object(
+            main.notes, "NOTES_DB_PATH", Path(directory) / "notes.sqlite3",
+        ):
+            for request, tool_name, expected_text in (
+                ("Prends une note : penser à acheter du café.", "add_note", "enregistrée"),
+                ("Lis mes dernières notes.", "get_recent_notes", "dernières notes"),
+                ("Recherche mes notes contenant le mot café.", "search_notes", "notes trouvées"),
+            ):
+                with self.subTest(request=request):
+                    client = ollama.Client(
+                        host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
+                    )
+                    with (
+                        patch.object(main, "_prepare", return_value=client),
+                        patch.object(main.wake_word, "wait_for_wake_word"),
+                        patch.object(main.stt, "record_audio", return_value="audio"),
+                        patch.object(main.stt, "audio_transcription",
+                                     side_effect=[request, "exit"]),
+                        patch.object(main.tts, "speak", return_value=True) as speak,
+                        patch.object(main.tts, "close"),
+                        patch.dict(main.available_functions, {
+                            "open_application": Mock(side_effect=AssertionError("Lancement interdit")),
+                        }),
+                        patch.object(client, "chat", wraps=client.chat) as chat,
+                    ):
+                        self.assertEqual(main.main(), 0)
+                    chat.assert_called_once()
+                    messages = chat.call_args.kwargs["messages"]
+                    self.assertTrue(any(
+                        isinstance(message, dict) and message.get("role") == "tool"
+                        and message.get("name") == tool_name for message in messages
+                    ))
+                    spoken = [call.args[0] for call in speak.call_args_list]
+                    self.assertTrue(any(
+                        expected_text in text and "café" in text.casefold() for text in spoken
+                    ), spoken)
+            self.assertIn("café", main.notes.get_recent_notes().casefold())

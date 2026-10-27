@@ -89,8 +89,9 @@ Il ne relance pas automatiquement cette action.
 
 ## Contrôle des outils
 
-Le code autorise uniquement `get_current_time` et `open_application`, avec
-leurs arguments attendus. Les outils inconnus, les arguments supplémentaires
+Le code autorise uniquement `get_current_time`, `open_application`, `add_note`,
+`get_recent_notes` et `search_notes`, avec leurs arguments attendus.
+Les outils inconnus, les arguments supplémentaires
 ou les types invalides sont refusés avant toute exécution. Le modèle ne peut
 pas fournir un argument `confirmed` pour contourner l'autorisation.
 
@@ -130,6 +131,49 @@ La voix Siwis sert de voix initiale : son rendu et sa prononciation sont à
 valider à l'écoute. Les réglages centraux sont dans
 [config.py](src/jarvis/config.py). Aucun GPU n'est requis.
 
+## Notes locales
+
+Après « Salut Jarvis », vous pouvez dire :
+
+- « Prends une note : penser à acheter du café. »
+- « Lis mes dernières notes. »
+- « Recherche mes notes contenant le mot café. »
+
+Les notes sont conservées dans `%LOCALAPPDATA%\Jarvis\notes.sqlite3`, hors du
+dépôt et indépendamment du dossier de lancement. La base SQLite et son dossier
+sont créés au premier usage ; aucune installation ni dépendance supplémentaire
+n'est nécessaire. Les notes persistent après l'arrêt de Jarvis.
+`JARVIS_MODELS_DIR` ne change pas cet emplacement.
+
+- **Ajout explicite, sans confirmation supplémentaire :** une note contient
+  un identifiant, la date de création en UTC et le texte (1 000 caractères
+  maximum). Jarvis répète le texte enregistré. Les commandes « Prends une
+  note… », « Ajoute une note… », « Enregistre une note… », « Crée une note… »
+  et « Note que… » reprennent le contenu directement depuis la transcription.
+  Pour les autres formulations, le texte fourni par le modèle doit apparaître
+  dans la demande transcrite, sinon l'ajout est refusé avec un message explicite.
+  Cela évite les reformulations du modèle, pas les erreurs de Whisper.
+- **Lecture et recherche sans confirmation :** jusqu'à cinq notes, les plus
+  récentes d'abord, avec leur identifiant et leur date affichée en heure locale.
+  La recherche porte sur une portion de texte contiguë, sans distinction de
+  casse ou d'accents (`cafe` trouve `café`), sans recherche sémantique.
+  Le texte recherché est limité à 200 caractères ; `%` et `_` sont littéraux.
+- **Pas de réécriture par le modèle :** les résultats sont prononcés directement,
+  puis Jarvis revient en veille. Un point d'interrogation dans une note
+  n'active pas l'écoute de suivi. Un ajout identique répété dans une même
+  demande n'est exécuté qu'une fois ; une nouvelle demande peut créer une
+  nouvelle note identique.
+- **Périmètre volontairement limité :** ni modification, ni suppression, ni
+  mémorisation automatique des conversations. L'intention est interprétée par
+  le modèle local ; ce n'est pas une authentification du locuteur.
+
+La base est locale mais **non chiffrée** : un utilisateur ou programme ayant
+accès à ce fichier peut lire les notes. Leur contenu est aussi affiché dans
+la console et présent dans l'historique temporaire de la conversation locale.
+Pour les sauvegarder, copier `notes.sqlite3` lorsque Jarvis est arrêté.
+Une erreur de stockage (fichier corrompu, verrouillé ou inaccessible) est
+signalée, jamais présentée comme une note enregistrée ou une liste vide.
+
 ## Écoute vocale
 
 Après le mot d'activation, Jarvis attend jusqu'à 10 secondes qu'une parole
@@ -151,7 +195,7 @@ peuvent encore être perdus.
 
 ## Vérifications
 
-Tests unitaires, sans service ni matériel requis (les quatre tests d'intégration
+Tests unitaires, sans service ni matériel requis (les six tests d'intégration
 restent ignorés par défaut) :
 
 ```powershell
@@ -179,6 +223,9 @@ Le test d'orchestration autorise uniquement les connexions loopback du processus
 Python. Le microphone et sa vérification sont simulés, le WAV d'entrée est
 synthétique et pygame utilise une sortie virtuelle : cela ne valide ni le
 microphone physique, ni les haut-parleurs, ni les vrais/faux réveils.
+Les tests de notes avec Ollama utilisent des bases temporaires et ne touchent
+pas aux notes personnelles. Ils vérifient le routage ajout/lecture/recherche
+et l'ajout depuis une transcription Whisper d'un WAV Piper réel.
 
 Validation manuelle restante : couper Internet, lancer Jarvis, tester plusieurs
 échanges au microphone, l'heure, une application demandée, les erreurs de
