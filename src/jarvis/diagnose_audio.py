@@ -39,7 +39,7 @@ def diagnose(duration: float, device: int | None, gain: float) -> None:
     info = sd.query_devices(device, "input")
     print(f"Entrée : {info['name']} ; gain de diagnostic : x{gain:g}")
     print("Aucun audio sauvegardé, aucune transcription, aucun appel réseau.")
-    print("Fermez Jarvis. Restez silencieux 5 s, puis dites « Salut Jarvis »")
+    print("Fermez Jarvis. Restez silencieux 5 s, puis dites « Jarvis » ou « Salut Jarvis »")
     print("5 fois à volume normal, en espaçant les essais de 3 secondes.")
     print("Continuez avec des phrases sans le mot d'activation.")
     print(
@@ -72,17 +72,13 @@ def diagnose(duration: float, device: int | None, gain: float) -> None:
             samples = audio[:, 0].copy()
             levels.append(samples)
             pcm = wake_word.to_pcm16(samples, gain)
-            prediction = model.predict(
-                pcm, patience={wake_word.MODEL_NAME: wake_word.DETECTION_PATIENCE},
-                threshold={wake_word.MODEL_NAME: wake_word.THRESHOLD},
-            )
-            raw_score = float(model.prediction_buffer[wake_word.MODEL_NAME][-1])
+            prediction_score, raw_score = wake_word.prediction_scores(model, pcm)
             maximum_score = max(maximum_score, raw_score)
             peak_score = max(peak_score, raw_score)
             for frame in np.split(pcm, 4):
                 vad_frames += int(voice_activity.is_speech(frame.tobytes(), wake_word.RATE))
                 total_vad_frames += 1
-            if gate.update(prediction[wake_word.MODEL_NAME], raw_score):
+            if gate.update(prediction_score, raw_score):
                 detections += 1
                 print(f"RÉVEIL #{detections}, à {monotonic() - started:.1f} s")
             now = monotonic()

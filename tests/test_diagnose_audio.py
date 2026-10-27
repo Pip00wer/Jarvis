@@ -38,8 +38,12 @@ class AudioDiagnosticTests(TestCase):
     def test_diagnostic_uses_selected_device_scores_and_safe_gain_then_closes(self):
         clock = [0.0]
         model = MagicMock()
-        model.prediction_buffer = {diagnostic.wake_word.MODEL_NAME: [0.8]}
-        model.predict.return_value = {diagnostic.wake_word.MODEL_NAME: 0.8}
+        model.prediction_buffer = {
+            name: [0.8] for name in diagnostic.wake_word.MODEL_NAMES
+        }
+        model.predict.return_value = {
+            name: 0.8 for name in diagnostic.wake_word.MODEL_NAMES
+        }
         stream = MagicMock()
         stream.__enter__.return_value = stream
 

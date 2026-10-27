@@ -154,6 +154,61 @@ class CoreAudioTests(TestCase):
 
 
 class PlaybackTests(TestCase):
+    def test_access_denied_routes_once_to_shell_without_changing_action(self):
+        for action in ("play", "pause", "play_pause", "next", "previous"):
+            with (
+                self.subTest(action=action),
+                patch.object(media.win32gui, "GetForegroundWindow", return_value=42),
+                patch.object(media, "_shell_window", return_value=84),
+                patch.object(media.win32gui, "SendMessageTimeout",
+                             side_effect=[media.pywintypes.error(
+                                 5, "SendMessageTimeout", "Access denied"), None]) as send,
+            ):
+                self.assertIn("envoyée", media.control_playback(action))
+                self.assertEqual(send.call_count, 2)
+                self.assertEqual(send.call_args_list[0].args[0], 42)
+                self.assertEqual(send.call_args.args, (
+                    84, 0x0319, 84, media.PLAYBACK_COMMANDS[action] << 16,
+                    media.win32con.SMTO_ABORTIFHUNG, 1000,
+                ))
+
+    def test_other_windows_errors_are_not_retried(self):
+        with (
+            patch.object(media.win32gui, "GetForegroundWindow", return_value=42),
+            patch.object(media, "_shell_window") as shell,
+            patch.object(media.win32gui, "SendMessageTimeout",
+                         side_effect=media.pywintypes.error(
+                             1460, "SendMessageTimeout", "Timeout")) as send,
+            self.assertRaises(media.pywintypes.error),
+        ):
+            media.control_playback("next")
+        send.assert_called_once()
+        shell.assert_not_called()
+
+    def test_shell_errors_do_not_report_success_or_retry(self):
+        for shell_window, shell_error in (
+            (42, None), (84, media.pywintypes.error(5, "SendMessageTimeout", "Access denied")),
+        ):
+            with (
+                self.subTest(shell=shell_window),
+                patch.object(media.win32gui, "GetForegroundWindow", return_value=42),
+                patch.object(media, "_shell_window", return_value=shell_window),
+                patch.object(media.win32gui, "SendMessageTimeout", side_effect=[
+                    media.pywintypes.error(5, "SendMessageTimeout", "Access denied"), shell_error,
+                ]) as send,
+                self.assertRaises((RuntimeError, media.pywintypes.error)),
+            ):
+                media.control_playback("pause")
+            self.assertEqual(send.call_count, 1 if shell_window == 42 else 2)
+        with (
+            patch.object(media.win32gui, "GetForegroundWindow", return_value=42),
+            patch.object(media, "_shell_window", side_effect=RuntimeError("Shell indisponible")),
+            patch.object(media.win32gui, "SendMessageTimeout",
+                         side_effect=media.pywintypes.error(5, "SendMessageTimeout", "Access denied")),
+            self.assertRaisesRegex(RuntimeError, "Shell indisponible"),
+        ):
+            media.control_playback("pause")
+
     def test_commands_are_distinct_and_not_broadcast_or_toggles_for_pause(self):
         with (
             patch.object(media.win32gui, "GetForegroundWindow", return_value=42),
