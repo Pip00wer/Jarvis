@@ -1,10 +1,10 @@
-import os
 from collections import deque
 
 import numpy as np
+from numpy.typing import NDArray
 import sounddevice as sd
-from scipy.io.wavfile import write
 from . import voice_activity as va
+from jarvis.config import WHISPER_FILES, WHISPER_MODEL, require_files
 
 
 RATE = 16000
@@ -40,17 +40,19 @@ def _get_model():
     if model is None:
         from faster_whisper import WhisperModel
 
+        require_files(WHISPER_MODEL / name for name in WHISPER_FILES)
         model = WhisperModel(
-            "small",
+            str(WHISPER_MODEL),
             device="cpu",
-            compute_type="int8"
+            compute_type="int8",
+            local_files_only=True,
         )
         print("Modèle chargé")
 
     return model
 
 
-def record_audio(filename: str) -> str | None:
+def record_audio() -> NDArray[np.float32] | None:
     frames = []
     pre_buffer = deque(maxlen=PRE_BUFFER_FRAMES)
     recording = False
@@ -148,7 +150,7 @@ def record_audio(filename: str) -> str | None:
                     break
 
     # ==================================
-    # SAUVEGARDE
+    # AUDIO EN MÉMOIRE
     # ==================================
 
     if not frames:
@@ -157,39 +159,19 @@ def record_audio(filename: str) -> str | None:
 
         return None
 
-    audio_data = np.concatenate(frames)
-
-    os.makedirs(
-        "voice",
-        exist_ok=True
-    )
-
-    filepath = os.path.join(
-        "voice",
-        filename + ".wav"
-    )
-
-    write(
-        filepath,
-        RATE,
-        audio_data
-    )
-
-    print(
-        f"Audio enregistré : {filepath}"
-    )
+    audio_data = np.concatenate(frames).reshape(-1).astype(np.float32) / 32768.0
 
     print(
         f"Durée : "
         f"{len(audio_data) / RATE:.2f}s"
     )
 
-    return filepath
+    return audio_data
 
 
-def audio_transcription(filename: str) -> str:
+def audio_transcription(audio: NDArray[np.float32]) -> str:
     segments = _get_model().transcribe(
-        filename,
+        audio,
         beam_size=5,
         language="fr"
     )[0]
@@ -205,9 +187,9 @@ def audio_transcription(filename: str) -> str:
 
 if __name__ == "__main__":
 
-    audio = record_audio("test")
+    audio = record_audio()
 
-    if audio:
+    if audio is not None:
 
         text = audio_transcription(audio)
 

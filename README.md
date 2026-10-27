@@ -1,5 +1,96 @@
 # Jarvis
 
+Assistant vocal Python pour Windows : mot d'activation, transcription, modèle
+de langage et synthèse vocale exécutés localement. Internet sert à
+l'installation des dépendances et des modèles, pas aux échanges vocaux.
+
+## Installation
+
+Prérequis : Windows x64, Python 3.14 via `uv`, microphone, sortie audio et
+[Ollama](https://ollama.com/) installé. Depuis la racine du dépôt :
+
+```powershell
+uv sync
+ollama pull llama3.2:latest
+uv run --no-sync python -m jarvis.prepare_models
+```
+
+Le service Ollama doit être lancé. `ollama serve` permet de le démarrer
+si l'application Ollama ne le fait pas déjà.
+
+La préparation télécharge la voix Piper `fr_FR-siwis-medium` et prépare
+Whisper `small` à partir du cache Hugging Face ou d'un téléchargement.
+Elle est réexécutable : les fichiers déjà présents et non vides sont conservés.
+Le modèle Whisper représente environ 484 Mo, en plus de la voix Piper et du
+modèle Ollama. Le cache Hugging Face peut conserver une copie supplémentaire.
+
+Les modèles Piper et Whisper sont placés dans `%LOCALAPPDATA%\Jarvis\models`,
+indépendamment du répertoire de lancement. Pour un autre emplacement, définir
+la même variable avant **la préparation et le lancement** :
+
+```powershell
+$env:JARVIS_MODELS_DIR = "D:\Jarvis\models"
+```
+
+Le wake word personnalisé est fourni dans
+[src/jarvis/ww_models](src/jarvis/ww_models/). Les modèles de prétraitement
+OpenWakeWord sont fournis avec sa dépendance.
+
+## Utilisation locale
+
+```powershell
+uv run --offline --no-sync jarvis
+```
+
+Après la préparation initiale, cette commande peut être utilisée sans Internet,
+avec Ollama toujours lancé sur la machine. `--offline --no-sync` évite également
+les téléchargements de dépendances par `uv`.
+
+Au démarrage, Jarvis vérifie la présence des fichiers requis, les réglages
+microphone, le modèle Ollama local, le chargement des modèles et l'initialisation
+de la sortie audio. L'invite de disponibilité n'arrive qu'après ces contrôles.
+Le premier démarrage peut donc prendre quelques secondes.
+
+- **TTS :** Piper sur CPU, voix française Siwis, chargée une fois. Le WAV est
+  généré et lu par pygame en mémoire, sans MP3 ni service Edge TTS.
+- **STT :** Whisper sur CPU en `int8`, chargé depuis un chemin local avec
+  `local_files_only=True`. Un tokenizer absent est refusé avant le chargement
+  pour éviter son téléchargement de secours.
+- **LLM :** `llama3.2:latest` sur `http://127.0.0.1:11434`, sans proxy
+  d'environnement ni suivi de redirections. Les métadonnées doivent décrire
+  un modèle GGUF sans référence à un modèle/hôte distant.
+- **Confidentialité :** les captures microphone restent en mémoire, sans
+  écriture automatique de `voice/test.wav`. Les transcriptions et réponses
+  restent affichées dans la console. Une ancienne capture créée avant cette
+  migration n'est pas supprimée automatiquement.
+
+Il n'y a **aucun secours vers le cloud**. Ce fonctionnement local n'est pas
+un pare-feu Windows : il ne bloque pas le trafic propre au service Ollama
+ou aux applications que l'utilisateur demande d'ouvrir.
+
+## Fiabilité et limites
+
+Une erreur TTS arrête proprement Jarvis, avec la réponse non prononcée affichée,
+plutôt que de continuer une interaction vocale silencieuse. Les erreurs fatales
+retournent un code de sortie non nul ; `Ctrl+C` libère le mixer et termine
+normalement. Certaines erreurs de capture/transcription ou de transport Ollama
+permettent une nouvelle tentative.
+
+L'historique est limité à 20 demandes, en conservant le message système et
+les échanges d'outils associés à chaque demande. Chaque demande autorise au
+maximum cinq cycles de réponses demandant des outils ; le cycle suivant est
+refusé sans exécution. Chaque génération Ollama est limitée à 512 tokens et
+les requêtes ont un timeout HTTP de 60 secondes. Ce timeout ne constitue pas
+une limite murale globale pour toute la conversation.
+
+Après une panne de communication survenant après une tentative d'outil,
+Jarvis garde la trace de l'appel et prévient que l'action a pu être effectuée.
+Il ne relance pas automatiquement cette action.
+
+La voix Siwis sert de voix initiale : son rendu et sa prononciation sont à
+valider à l'écoute. Les réglages centraux sont dans
+[config.py](src/jarvis/config.py). Aucun GPU n'est requis.
+
 ## Écoute vocale
 
 Après le mot d'activation, Jarvis attend jusqu'à 10 secondes qu'une parole
@@ -10,3 +101,67 @@ veille sans lancer la transcription.
 Une capture audio incomplète (débordement du tampon) est signalée et la commande
 peut être répétée. Les commandes de sortie ne sont reconnues que lorsqu'elles
 correspondent à une phrase complète, comme « arrête-toi » ou « exit ».
+
+Le microphone wake word est fermé pendant l'invite vocale. Attendre la fin de
+« Je vous écoute » avant de parler : les mots prononcés pendant la transition
+peuvent encore être perdus.
+
+## Vérifications
+
+Tests unitaires, sans service ni matériel requis (les trois tests d'intégration
+restent ignorés par défaut) :
+
+```powershell
+uv run --offline --no-sync python -m unittest discover -s tests -v
+```
+
+Tests avec modèles réels, après préparation ; les connexions réseau du
+processus Python sont interdites pendant ces tests :
+
+```powershell
+$env:JARVIS_TEST_LOCAL_MODELS = "1"
+uv run --offline --no-sync python -m unittest discover -s tests -p test_local_models.py -v
+```
+
+Pour inclure aussi l'orchestrateur avec Ollama réel :
+
+```powershell
+$env:JARVIS_TEST_OLLAMA = "1"
+uv run --offline --no-sync python -m unittest discover -s tests -v
+Remove-Item Env:\JARVIS_TEST_OLLAMA
+Remove-Item Env:\JARVIS_TEST_LOCAL_MODELS
+```
+
+Ce dernier test autorise uniquement les connexions loopback du processus
+Python. Le microphone et sa vérification sont simulés, le WAV d'entrée est
+synthétique et pygame utilise une sortie virtuelle : cela ne valide ni le
+microphone physique, ni les haut-parleurs, ni les vrais/faux réveils.
+
+Validation manuelle restante : couper Internet, lancer Jarvis, tester plusieurs
+échanges au microphone, l'heure, une application demandée, les erreurs de
+périphérique et `Ctrl+C`. Mesurer la latence à froid puis à chaud.
+
+## Diagnostic
+
+- **Modèle absent ou vide :** relancer la préparation explicite. Pour un
+  modèle corrompu non vide, déplacer le fichier concerné hors du répertoire
+  des modèles puis relancer la préparation ; ne pas effacer tout le cache.
+- **Ollama inaccessible :** vérifier qu'il est lancé sur le port local 11434.
+  Modèle absent : exécuter explicitement `ollama pull llama3.2:latest`.
+- **Modèle distant refusé :** utiliser le modèle local prévu, pas un modèle
+  Ollama relayé vers le cloud.
+- **Microphone/sortie indisponible :** vérifier les périphériques par défaut
+  et les autorisations microphone Windows.
+- **Avertissement CUDA d'OpenWakeWord :** la version installée demande aussi
+  ce fournisseur, mais utilise le CPU disponible ; l'avertissement n'indique
+  pas à lui seul un échec.
+
+## Licences des voix
+
+Le moteur [Piper](https://github.com/OHF-Voice/piper1-gpl) est sous GPL-3.0.
+Les modèles ont leurs propres conditions : la
+[fiche Siwis](https://huggingface.co/rhasspy/piper-voices/blob/main/fr/fr_FR/siwis/medium/MODEL_CARD)
+mentionne le jeu de données [SIWIS](https://datashare.is.ed.ac.uk/handle/10283/2353)
+sous CC-BY 4.0, et un affinage depuis la voix Lessac. Vérifier les conditions
+du moteur et des modèles, et conserver les attributions nécessaires avant
+une redistribution de Jarvis avec ces composants.
