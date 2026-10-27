@@ -307,11 +307,17 @@ Exemples, après « Salut Jarvis » ou directement à sa suite :
 
 - « Ajoute une tâche pour aujourd'hui : acheter du café. »
 - « Ajoute une tâche pour demain : appeler Lucie. »
+- « Ajoute une tâche pour le trois novembre : appeler Lucie. »
+- « Ajoute une tâche pour vendredi prochain : ranger le bureau. »
 - « Qu'est-ce que j'ai à faire aujourd'hui ? »
 - « Qu'est-ce que j'ai à faire demain ? »
 - « Qu'ai-je à faire lundi ? »
 - « Quelles sont mes tâches du 15/12/2026 ? »
+- « Qu'ai-je à faire le 3 novembre ? »
 - « Quelles sont mes tâches ? »
+- « J'ai appelé Lucie. »
+- « Marque la tâche 2 comme terminée. »
+- « Quelles sont mes tâches terminées ? »
 - « Supprime la tâche appeler Lucie. »
 
 La consultation du jour distingue **aujourd'hui** et **en retard**, selon
@@ -320,6 +326,27 @@ n'y figurent pas. Chaque groupe est limité à cinq résultats, avec annonce
 explicite s'il en reste. La liste générale inclut les tâches futures,
 ordonnées par date puis numéro ; elle lit cinq tâches à la fois et indique
 le décalage à demander pour la suite.
+Ces listes, ainsi que les consultations par date, ne montrent que les
+tâches **restant à faire**.
+
+Une tâche déclarée faite est marquée comme terminée **sans confirmation** si
+un seul élément correspond au numéro ou à l'extrait demandé. Par exemple,
+« J'ai appelé Lucie » recherche les tâches à faire contenant « Lucie »,
+sans distinction de casse ou d'accents. Si plusieurs correspondent, aucune
+n'est modifiée : Jarvis lit les choix avec leurs numéros et leurs dates,
+puis demande le numéro. Répondre directement « 2 », sans nouveau wake word.
+Une reformulation sémantique complète n'est pas garantie : en cas d'échec,
+utiliser un extrait du titre ou son numéro.
+
+La tâche n'est pas supprimée : son contenu, son échéance et un horodatage
+de fin sont conservés dans la même base. L'historique des tâches terminées
+est consultable sur demande, par cinq résultats, du plus récemment terminé
+au plus ancien ; demander la suite avec « Les tâches terminées à partir du
+décalage cinq ». Les anciennes tâches migrent automatiquement comme tâches
+à faire, sans modification de leurs identifiants, dates ou contenus.
+Un numéro déjà terminé ne change pas l'horodatage de fin.
+Une demande de suppression reste soumise à confirmation, même pour une tâche
+terminée. Pas d'achèvement groupé ni de commande de réouverture pour l'instant.
 
 La consultation d'un autre jour utilise les mêmes dates que l'ajout et ne
 lit que les tâches de ce jour, sans y ajouter les retards. La date résolue est
@@ -338,26 +365,49 @@ dates sont présentes et que le modèle en omet, la lecture exacte est utilisée
 Ces contrôles ne prouvent pas la fidélité sémantique complète d'un résumé
 généré : les résultats exacts restent affichés dans la console, et aucune
 reformulation n'est enregistrée à la place du contenu original.
+Pour une consultation d'un jour précis, le résumé utilise une date absolue
+et ne fait pas de bilan des retards, qui ne sont pas consultés par cet outil.
+Un résumé contenant « aujourd'hui », « demain », « hier » ou « retard »
+dans ce contexte est refusé avec lecture des résultats exacts. Ce contrôle
+est conservateur : ces mots présents dans le titre d'une tâche peuvent
+aussi provoquer ce retour au texte exact.
 
 Les dates sont résolues par Python, pas calculées par le modèle :
 aujourd'hui, demain, après-demain, un jour de semaine (la prochaine occurrence,
 aujourd'hui inclus), ou une date complète `JJ/MM/AAAA` / `AAAA-MM-JJ`.
+Les mois français sont aussi acceptés, avec ou sans année : « le 3 novembre »,
+« le trois novembre 2027 », « le premier janvier », « le vingt-et-un décembre ».
+Les jours de 1 à 31 peuvent être écrits en chiffres ou en lettres, avec
+espaces ou traits d'union ; l'année, si elle est indiquée, doit être en
+quatre chiffres dans la transcription. Sans année, la prochaine occurrence
+est retenue, **aujourd'hui inclus**. Un 29 février sans année vise le
+prochain 29 février ; une date impossible comme le 31 avril est refusée.
+
+**« Vendredi prochain » signifie le vendredi de la semaine prochaine**
+(semaines du lundi au dimanche), même si un vendredi arrive cette semaine.
+« Vendredi » seul conserve la prochaine occurrence, aujourd'hui inclus.
+Ces règles sont communes aux ajouts et aux consultations ; Jarvis annonce
+la date retenue au format `JJ/MM/AAAA`.
 « Ce matin », « cet après-midi » (ou « cette après midi ») et « ce soir »
 désignent également aujourd'hui, même si ce moment de la journée est déjà
 passé. La tâche conserve une date seulement, sans horaire.
-Les dates incomplètes ou floues comme « bientôt » ne sont pas interprétées.
+Les expressions floues comme « bientôt », un mois sans jour, une année
+en toutes lettres ou un horaire ne sont pas interprétés.
 Le contenu doit provenir de la transcription et l'expression de date doit
 figurer dans la demande ou sa réponse de suivi. Une date inventée par le
 modèle n'est pas enregistrée : Jarvis demande une précision. Après une
 question de date, répondre par exemple « demain », sans nouveau wake word.
+Les variantes « trois novembre » et « 3 novembre » sont équivalentes pour
+ce contrôle, mais omettre l'année fournie ou « prochain » est refusé.
+La consultation par date vérifie aussi la provenance de l'expression.
 
 La suppression d'une tâche suit les mêmes règles que celle d'une note :
 identification unique, relecture du contenu et de la date, confirmation
 vocale obligatoire. Un élément changé ou disparu pendant la confirmation
 n'est pas annoncé comme supprimé par cette demande.
 
-Il n'y a **ni rappel automatique, ni notification, ni statut « terminé »**.
-Une tâche passée reste donc dans les retards jusqu'à sa suppression.
+Il n'y a **ni rappel automatique, ni notification**.
+Une tâche passée reste dans les retards jusqu'à son achèvement ou sa suppression.
 Une date ancienne peut être saisie explicitement. Les limites de
 confidentialité et de sauvegarde des notes s'appliquent aussi aux tâches.
 

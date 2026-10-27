@@ -540,6 +540,12 @@ class ToolValidationTests(TestCase):
             ("add_task", {"content": "test", "due_date": "bientôt"}),
             ("delete_note", {"selector": True}),
             ("delete_task", {"selector": 1}),
+            ("complete_task", {"selector": True}),
+            ("complete_task", {"selector": ""}),
+            ("complete_task", {"selector": "1", "confirmed": True}),
+            ("get_completed_tasks", {"offset": True}),
+            ("get_completed_tasks", {"offset": -1}),
+            ("get_completed_tasks", {"extra": 1}),
             ("delete_note", {"selector": "1", "confirm": True}),
             ("delete_task", {"selector": "1", "confirmed": True}),
             ("get_today_tasks", {"date": "demain"}),
@@ -572,6 +578,9 @@ class ToolValidationTests(TestCase):
         ))
         self.assertIsNone(main_module._validate_tool_call("delete_note", {"selector": "1"}))
         self.assertIsNone(main_module._validate_tool_call("delete_task", {"selector": "Lucie"}))
+        self.assertIsNone(main_module._validate_tool_call("complete_task", {"selector": "Lucie"}))
+        self.assertIsNone(main_module._validate_tool_call("get_completed_tasks", {}))
+        self.assertIsNone(main_module._validate_tool_call("get_completed_tasks", {"offset": 5}))
 
 
 class NotesOrchestrationTests(TestCase):
@@ -617,7 +626,89 @@ class NotesOrchestrationTests(TestCase):
             "delete_note", "add_task", "get_today_tasks", "get_tasks", "get_tasks_for_date", "delete_task",
             "control_volume", "control_playback",
             "control_app_volume",
+            "complete_task", "get_completed_tasks",
         })
+
+    def test_completion_runs_once_without_confirmation_or_reformulation(self):
+        main_module.notes.add_task("appeler Lucie", "demain")
+        main_module.stt.audio_transcription.side_effect = ["J'ai appelé Lucie.", "exit"]
+        self.respond_with_tools(
+            self.tool_call("complete_task", {"selector": "Lucie"}),
+            self.tool_call("complete_task", {"selector": "Lucie"}),
+        )
+        self.assertEqual(main_module.main(), 0)
+        self.client.chat.assert_called_once()
+        self.assertEqual(main_module.stt.record_audio.call_count, 2)
+        main_module.tts.speak.assert_any_call(
+            "Tâche 1 terminée : appeler Lucie Erreur : action déjà traitée ; non répétée."
+        )
+        self.assertNotIn("Lucie", main_module.notes.get_tasks())
+        self.assertIn("Lucie", main_module.notes.get_completed_tasks())
+
+    def test_spoken_date_is_written_and_consulted_without_llm_date_conversion(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Ajoute une tâche pour le trois novembre : appeler Lucie.", "exit",
+        ]
+        self.respond_with_tools(self.tool_call("add_task", {
+            "content": "appeler Lucie", "due_date": "3 novembre",
+        }))
+        self.assertEqual(main_module.main(), 0)
+        self.assertIn("appeler Lucie", main_module.notes.get_tasks_for_date("le trois novembre"))
+
+    def test_truncated_dates_or_invented_dates_are_not_executed(self):
+        for tool in ("add_task", "get_tasks_for_date"):
+            for source, proposed in (("vendredi prochain", "vendredi"),
+                                     ("le 3 novembre 2027", "3 novembre"),
+                                     ("le trois novembre", "2026-11-03")):
+                with self.subTest(tool=tool, source=source):
+                    request = (
+                        f"Ajoute une tâche pour {source} : appeler Lucie."
+                        if tool == "add_task" else f"Qu'ai-je à faire {source} ?"
+                    )
+                    main_module.stt.audio_transcription.side_effect = [request, "exit"]
+                    arguments = {"due_date": proposed}
+                    if tool == "add_task":
+                        arguments["content"] = "appeler Lucie"
+                    self.respond_with_tools(self.tool_call(tool, arguments))
+                    with patch.dict(main_module.available_functions, {tool: Mock()}) as tools:
+                        self.assertEqual(main_module.main(), 0)
+                        tools[tool].assert_not_called()
+
+    def test_completion_ambiguity_opens_follow_up_and_accepts_explicit_number(self):
+        main_module.notes.add_task("appeler Lucie", "demain")
+        main_module.notes.add_task("écrire à Lucie", "demain")
+        main_module.stt.audio_transcription.side_effect = ["J'ai appelé Lucie.", "1", "exit"]
+        self.client.chat.side_effect = [
+            SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
+                self.tool_call("complete_task", {"selector": selector}),
+            ])) for selector in ("Lucie", "1")
+        ]
+        self.assertEqual(main_module.main(), 0)
+        self.assertEqual(self.client.chat.call_count, 2)
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
+        self.assertIn("appeler Lucie", main_module.notes.get_completed_tasks())
+        self.assertIn("écrire à Lucie", main_module.notes.get_tasks())
+
+    def test_completion_rejects_invented_selector_and_grouped_request(self):
+        for request, selector in (("J'ai appelé Lucie.", "1"),
+                                  ("Termine toutes mes tâches Lucie.", "Lucie")):
+            with self.subTest(request=request):
+                main_module.stt.audio_transcription.side_effect = [request, "exit"]
+                self.respond_with_tools(self.tool_call("complete_task", {"selector": selector}))
+                with patch.dict(main_module.available_functions, {"complete_task": Mock()}) as tools:
+                    self.assertEqual(main_module.main(), 0)
+                    tools["complete_task"].assert_not_called()
+
+    def test_completed_consultation_uses_natural_presentation_without_actions(self):
+        main_module.notes.add_task("appeler Lucie", "demain")
+        main_module.notes.complete_task("1")
+        main_module.stt.audio_transcription.side_effect = ["Qu'ai-je terminé ?", "exit"]
+        with patch.object(main_module, "_present_consultation",
+                          return_value="Tu as terminé : appeler Lucie.") as present:
+            self.respond_with_tools(self.tool_call("get_completed_tasks", {}))
+            self.assertEqual(main_module.main(), 0)
+        present.assert_called_once()
+        self.assertIn("terminée le", present.call_args.args[2][0])
 
     def test_chained_note_does_not_store_the_wake_word(self):
         main_module.stt.audio_transcription.side_effect = [
@@ -916,6 +1007,36 @@ class NotesOrchestrationTests(TestCase):
             self.client, "Et lundi ?", ["Tâches du 02/11/2026 :\nAucune tâche sur cette page."],
         )
         self.assertEqual(answer, "Pour le 02/11/2026 : Tu n'as aucune tâche lundi.")
+
+    def test_dated_presentation_rejects_invented_today_and_overdue_even_with_correct_date(self):
+        result = "Tâches du 19/11/2026 :\nTâche 8, prévue le 19/11/2026 : acheter un cadeau à Paul"
+        for answer in (
+            "Aujourd'hui, le 19/11/2026, achète un cadeau à Paul.",
+            "Pour le 19/11/2026, achète un cadeau à Paul. Aucune tâche n'est en retard.",
+            "Demain, le 19/11/2026, achète un cadeau à Paul.",
+            "Aujourd’hui, achète un cadeau à Paul.",
+        ):
+            with self.subTest(answer=answer):
+                self.client.chat.return_value = SimpleNamespace(
+                    done_reason="stop",
+                    message=SimpleNamespace(content=answer, tool_calls=[]),
+                )
+                presented = main_module._present_consultation(
+                    self.client, "Que dois-je faire le 19 novembre ?", [result],
+                )
+                self.assertEqual(presented,
+                                 "Je n'ai pas pu reformuler la consultation. Voici les résultats exacts : " + result)
+
+    def test_dated_presentation_accepts_absolute_scope_without_invented_groups(self):
+        expected = "Pour le 19/11/2026, tu dois acheter un cadeau à Paul."
+        self.client.chat.return_value = SimpleNamespace(
+            done_reason="stop", message=SimpleNamespace(content=expected, tool_calls=[]),
+        )
+        self.assertEqual(main_module._present_consultation(
+            self.client, "Le 19 novembre ?", [
+                "Tâches du 19/11/2026 :\nTâche 8, prévue le 19/11/2026 : acheter un cadeau à Paul",
+            ],
+        ), expected)
 
     def test_presentation_rejects_missing_dates_when_multiple_due_days_cannot_be_anchored(self):
         self.client.chat.return_value = SimpleNamespace(
