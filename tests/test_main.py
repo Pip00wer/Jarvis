@@ -439,7 +439,7 @@ class ConfirmationTests(TestCase):
             ):
                 self.assertEqual(main_module._confirm_application("Test"), accepted)
                 say.assert_called_once_with(
-                    "Voulez-vous ouvrir l'application Test ? Répondez oui ou non."
+                    "Voulez-vous ouvrir Test ?"
                 )
 
     def test_absence_of_speech_cancels_without_transcription(self):
@@ -532,6 +532,21 @@ class ToolValidationTests(TestCase):
             ("search_notes", {"query": None}),
             ("search_notes", {"query": ""}),
             ("search_notes", {"query": "a" * 201}),
+            ("add_task", {"content": "test", "due_date": True}),
+            ("add_task", {"content": "", "due_date": "demain"}),
+            ("add_task", {"content": "test", "due_date": "bientôt"}),
+            ("delete_note", {"selector": True}),
+            ("delete_task", {"selector": 1}),
+            ("delete_note", {"selector": "1", "confirm": True}),
+            ("delete_task", {"selector": "1", "confirmed": True}),
+            ("get_today_tasks", {"date": "demain"}),
+            ("get_tasks", {"offset": True}),
+            ("get_tasks", {"offset": -1}),
+            ("get_tasks_for_date", {}),
+            ("get_tasks_for_date", {"due_date": True}),
+            ("get_tasks_for_date", {"due_date": "bientôt"}),
+            ("get_tasks_for_date", {"due_date": "demain", "offset": True}),
+            ("get_tasks_for_date", {"due_date": "demain", "extra": 1}),
         ):
             with self.subTest(name=name, arguments=arguments):
                 self.assertIsNotNone(main_module._validate_tool_call(name, arguments))
@@ -542,6 +557,18 @@ class ToolValidationTests(TestCase):
         self.assertIsNone(main_module._validate_tool_call("add_note", {"content": "a" * 1000}))
         self.assertIsNone(main_module._validate_tool_call("get_recent_notes", {}))
         self.assertIsNone(main_module._validate_tool_call("search_notes", {"query": "a" * 200}))
+        self.assertIsNone(main_module._validate_tool_call("add_task", {
+            "content": "appeler Lucie", "due_date": "demain",
+        }))
+        self.assertIsNone(main_module._validate_tool_call("get_today_tasks", {}))
+        self.assertIsNone(main_module._validate_tool_call("get_tasks", {}))
+        self.assertIsNone(main_module._validate_tool_call("get_tasks", {"offset": 5}))
+        self.assertIsNone(main_module._validate_tool_call("get_tasks_for_date", {"due_date": "demain"}))
+        self.assertIsNone(main_module._validate_tool_call(
+            "get_tasks_for_date", {"due_date": "lundi", "offset": 5},
+        ))
+        self.assertIsNone(main_module._validate_tool_call("delete_note", {"selector": "1"}))
+        self.assertIsNone(main_module._validate_tool_call("delete_task", {"selector": "Lucie"}))
 
 
 class NotesOrchestrationTests(TestCase):
@@ -584,6 +611,7 @@ class NotesOrchestrationTests(TestCase):
         tool_names = {function.__name__ for function in self.client.chat.call_args.kwargs["tools"]}
         self.assertEqual(tool_names, {
             "open_application", "get_current_time", "add_note", "get_recent_notes", "search_notes",
+            "delete_note", "add_task", "get_today_tasks", "get_tasks", "get_tasks_for_date", "delete_task",
         })
 
     def test_chained_note_does_not_store_the_wake_word(self):
@@ -594,6 +622,154 @@ class NotesOrchestrationTests(TestCase):
         self.assertEqual(main_module.main(), 0)
         main_module.tts.speak.assert_any_call("Note 1 enregistrée : café ?")
         self.assertNotIn("Salut Jarvis", main_module.notes.get_recent_notes())
+
+    def test_task_creation_uses_transcribed_date_and_today_list_is_real(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Ajoute une tâche pour aujourd'hui : appeler Lucie", "exit",
+        ]
+        self.respond_with_tools(self.tool_call("add_task", {
+            "content": "appeler Lucie", "due_date": "aujourd'hui",
+        }))
+        self.assertEqual(main_module.main(), 0)
+        self.assertIn("appeler Lucie", main_module.notes.get_today_tasks())
+        self.client.chat.assert_called_once()
+
+    def test_date_consultation_is_presented_without_follow_up_from_summary(self):
+        main_module.notes.add_task("appeler Lucie ?", "demain")
+        main_module.notes.add_task("autre jour", "après-demain")
+        main_module.stt.audio_transcription.side_effect = [
+            "Qu'est-ce que j'ai à faire demain ?", "exit",
+        ]
+        self.client.chat.side_effect = [
+            SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
+                self.tool_call("get_tasks_for_date", {"due_date": "demain"}),
+            ])),
+            SimpleNamespace(
+                done_reason="stop",
+                message=SimpleNamespace(content="Demain, tu dois appeler Lucie ?", tool_calls=[]),
+            ),
+        ]
+        self.assertEqual(main_module.main(), 0)
+        self.assertEqual(self.client.chat.call_count, 2)
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertTrue(any("appeler Lucie ?" in text and "autre jour" not in text for text in spoken))
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
+
+    def test_task_day_period_can_be_literal_or_normalized_by_model(self):
+        for expression, proposed in (
+            ("ce matin", "ce matin"), ("cet après-midi", "aujourd'hui"),
+            ("cette après midi", "cette après midi"), ("ce soir", "ce soir"),
+        ):
+            with self.subTest(expression=expression):
+                main_module.stt.audio_transcription.side_effect = [
+                    f"Ajoute une tâche pour {expression} : appeler Lucie", "exit",
+                ]
+                self.respond_with_tools(self.tool_call("add_task", {
+                    "content": "appeler Lucie", "due_date": proposed,
+                }))
+                self.assertEqual(main_module.main(), 0)
+                self.assertIn("appeler Lucie", main_module.notes.get_today_tasks())
+
+    def test_deletion_confirmation_is_natural_and_preserves_strict_agreement(self):
+        with (
+            patch.object(main_module, "_say") as say,
+            patch.object(main_module.stt, "audio_transcription", return_value="oui"),
+        ):
+            self.assertTrue(main_module._confirm_deletion("Note 1 : café"))
+        say.assert_called_once_with(
+            "Note 1 : café. Voulez-vous supprimer définitivement cet élément ?"
+        )
+
+    def test_task_cannot_invent_date_or_content(self):
+        for content, due in (("appeler Lucie", "demain"), ("autre action", "aujourd'hui")):
+            with self.subTest(content=content, due=due):
+                main_module.stt.audio_transcription.side_effect = [
+                    "Ajoute une tâche pour aujourd'hui : appeler Lucie", "exit",
+                ]
+                self.respond_with_tools(self.tool_call("add_task", {"content": content, "due_date": due}))
+                self.assertEqual(main_module.main(), 0)
+                self.assertFalse(self.path.exists())
+
+    def test_missing_task_date_can_be_given_in_follow_up_without_wake_word(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Ajoute une tâche : appeler Lucie", "demain", "exit",
+        ]
+        self.client.chat.side_effect = [
+            SimpleNamespace(message=SimpleNamespace(content="Pour quel jour ?", tool_calls=None)),
+            SimpleNamespace(message=SimpleNamespace(
+                content="", tool_calls=[self.tool_call("add_task", {
+                    "content": "appeler Lucie", "due_date": "demain",
+                })],
+            )),
+        ]
+        self.assertEqual(main_module.main(), 0)
+        self.assertIn("appeler Lucie", main_module.notes.get_tasks())
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
+
+    def test_bulk_delete_is_refused_even_when_model_proposes_single_id(self):
+        main_module.notes.add_note("à garder")
+        main_module.stt.audio_transcription.side_effect = ["supprime toutes mes notes", "exit"]
+        self.respond_with_tools(self.tool_call("delete_note", {"selector": "1"}))
+        self.assertEqual(main_module.main(), 0)
+        self.assertIn("à garder", main_module.notes.get_recent_notes())
+        self.assertEqual(main_module.stt.record_audio.call_count, 2)
+
+    def test_task_addition_is_deduplicated_in_same_request(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Ajoute une tâche pour demain : appeler Lucie", "exit",
+        ]
+        self.respond_with_tools(*[
+            self.tool_call("add_task", {"content": "appeler Lucie", "due_date": "demain"})
+            for _ in range(2)
+        ])
+        self.assertEqual(main_module.main(), 0)
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM tasks").fetchone()[0], 1)
+
+    def test_delete_confirmation_silence_error_or_exit_preserves_note(self):
+        main_module.notes.add_note("à garder")
+        for error in (None, OSError("micro indisponible")):
+            with self.subTest(error=error):
+                main_module.stt.record_audio.side_effect = ["audio", error, "audio"]
+                main_module.stt.audio_transcription.side_effect = ["supprime la note 1", "exit"]
+                self.respond_with_tools(self.tool_call("delete_note", {"selector": "1"}))
+                self.assertEqual(main_module.main(), 0)
+                self.assertIn("à garder", main_module.notes.get_recent_notes())
+        main_module.stt.record_audio.side_effect = None
+        main_module.stt.audio_transcription.side_effect = ["supprime la note 1", "exit"]
+        self.assertEqual(main_module.main(), 0)
+        self.assertIn("à garder", main_module.notes.get_recent_notes())
+
+    def test_tts_failure_during_deletion_confirmation_stops_without_deletion(self):
+        main_module.notes.add_note("à garder")
+        main_module.stt.audio_transcription.side_effect = ["supprime la note 1"]
+        self.respond_with_tools(self.tool_call("delete_note", {"selector": "1"}))
+        main_module.tts.speak.side_effect = [True, False]
+        self.assertEqual(main_module.main(), 1)
+        self.assertIn("à garder", main_module.notes.get_recent_notes())
+
+    def test_delete_uses_voice_confirmation_without_wake_word_and_blocks_retries(self):
+        main_module.notes.add_note("note à supprimer")
+        main_module.stt.audio_transcription.side_effect = ["supprime la note 1", "Oui.", "exit"]
+        self.respond_with_tools(
+            self.tool_call("delete_note", {"selector": "1"}),
+            self.tool_call("delete_note", {"selector": "note à supprimer"}),
+        )
+        self.assertEqual(main_module.main(), 0)
+        self.assertIn("aucune note", main_module.notes.get_recent_notes())
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertEqual(sum("supprimer définitivement" in text for text in spoken), 1)
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
+        self.assertTrue(any("non répétée" in text for text in spoken))
+
+    def test_delete_refusal_or_silence_preserves_note_and_never_asks_twice(self):
+        main_module.notes.add_note("à garder")
+        for answer in ("non", "oui mais pas maintenant"):
+            with self.subTest(answer=answer):
+                main_module.stt.audio_transcription.side_effect = ["supprime la note 1", answer, "exit"]
+                self.respond_with_tools(self.tool_call("delete_note", {"selector": "1"}))
+                self.assertEqual(main_module.main(), 0)
+                self.assertIn("à garder", main_module.notes.get_recent_notes())
 
     def test_duplicate_add_in_same_request_only_writes_once(self):
         main_module.stt.audio_transcription.side_effect = ["Prends une note : café", "exit"]
@@ -650,22 +826,104 @@ class NotesOrchestrationTests(TestCase):
         self.assertEqual(main_module.main(), 0)
         self.assertFalse(self.path.exists())
 
-    def test_read_and_search_use_real_storage_without_llm_rewriting(self):
+    def test_read_and_search_use_real_storage_then_isolated_presentation(self):
         main_module.notes.add_note("Penser au café ?")
         main_module.stt.audio_transcription.side_effect = ["Lis mes notes", "Cherche café", "exit"]
         self.client.chat.side_effect = [
             SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
                 self.tool_call("get_recent_notes", {}),
             ])),
+            SimpleNamespace(
+                done_reason="stop",
+                message=SimpleNamespace(content="Tu as noté : Penser au café ?", tool_calls=[]),
+            ),
             SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
                 self.tool_call("search_notes", {"query": "café"}),
             ])),
+            SimpleNamespace(
+                done_reason="stop",
+                message=SimpleNamespace(content="J'ai trouvé ta note : Penser au café ?", tool_calls=[]),
+            ),
         ]
         self.assertEqual(main_module.main(), 0)
-        self.assertEqual(self.client.chat.call_count, 2)
+        self.assertEqual(self.client.chat.call_count, 4)
         spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
         self.assertEqual(sum("Penser au café ?" in text for text in spoken), 2)
         self.assertEqual(main_module.wake_word.record_command.call_count, 3)
+        for index in (1, 3):
+            kwargs = self.client.chat.call_args_list[index].kwargs
+            self.assertNotIn("tools", kwargs)
+            self.assertEqual(len(kwargs["messages"]), 2)
+            self.assertIn("Penser au café ?", kwargs["messages"][1]["content"])
+
+    def test_consultation_failure_or_invalid_summary_reads_original_with_explicit_warning(self):
+        main_module.notes.add_note("à conserver")
+        for invalid in (
+            ConnectionError("Ollama indisponible"),
+            SimpleNamespace(done_reason="stop", message=SimpleNamespace(content="", tool_calls=[])),
+            SimpleNamespace(done_reason="length", message=SimpleNamespace(content="texte tronqué", tool_calls=[])),
+            SimpleNamespace(done_reason="stop", message=SimpleNamespace(content="", tool_calls=[
+                self.tool_call("delete_note", {"selector": "1"}),
+            ])),
+        ):
+            with self.subTest(invalid=invalid):
+                self.client.chat.reset_mock()
+                main_module.stt.audio_transcription.side_effect = ["lis mes notes", "exit"]
+                self.client.chat.side_effect = [
+                    SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
+                        self.tool_call("get_recent_notes", {}),
+                    ])),
+                    invalid,
+                ]
+                self.assertEqual(main_module.main(), 0)
+                self.assertEqual(self.client.chat.call_count, 2)
+                spoken = main_module.tts.speak.call_args_list[-2].args[0]
+                self.assertIn("Je n'ai pas pu reformuler", spoken)
+                self.assertIn("à conserver", spoken)
+                self.assertIn("à conserver", main_module.notes.get_recent_notes())
+
+    def test_read_error_and_invalid_arguments_are_not_rewritten(self):
+        for arguments in ({"extra": True}, {}):
+            with self.subTest(arguments=arguments):
+                self.client.chat.reset_mock()
+                self.path.write_bytes(b"corrupted SQLite")
+                main_module.stt.audio_transcription.side_effect = ["lis mes notes", "exit"]
+                self.respond_with_tools(self.tool_call("get_recent_notes", arguments))
+                self.assertEqual(main_module.main(), 0)
+                self.client.chat.assert_called_once()
+                self.assertIn("Erreur", main_module.tts.speak.call_args_list[-2].args[0])
+
+    def test_mixed_action_and_read_are_not_rewritten(self):
+        self.respond_with_tools(
+            self.tool_call("add_note", {"content": "café ?"}),
+            self.tool_call("get_recent_notes", {}),
+        )
+        self.assertEqual(main_module.main(), 0)
+        self.client.chat.assert_called_once()
+        self.assertIn("Note 1 enregistrée", main_module.tts.speak.call_args_list[-2].args[0])
+
+    def test_presentation_keeps_date_scope_when_model_omits_single_date(self):
+        self.client.chat.return_value = SimpleNamespace(
+            done_reason="stop",
+            message=SimpleNamespace(content="Tu n'as aucune tâche lundi.", tool_calls=[]),
+        )
+        answer = main_module._present_consultation(
+            self.client, "Et lundi ?", ["Tâches du 02/11/2026 :\nAucune tâche sur cette page."],
+        )
+        self.assertEqual(answer, "Pour le 02/11/2026 : Tu n'as aucune tâche lundi.")
+
+    def test_presentation_rejects_missing_dates_when_multiple_due_days_cannot_be_anchored(self):
+        self.client.chat.return_value = SimpleNamespace(
+            done_reason="stop",
+            message=SimpleNamespace(content="Tu dois appeler Lucie et acheter du pain.", tool_calls=[]),
+        )
+        answer = main_module._present_consultation(self.client, "Mes tâches ?", [
+            "Tâche 1, prévue le 28/10/2026 : appeler Lucie\n"
+            "Tâche 2, prévue le 29/10/2026 : acheter du pain",
+        ])
+        self.assertIn("Je n'ai pas pu reformuler", answer)
+        self.assertIn("28/10/2026", answer)
+        self.assertIn("29/10/2026", answer)
 
     def test_invalid_note_arguments_are_reported_without_accessing_storage(self):
         self.respond_with_tools(self.tool_call("add_note", {"content": ""}))

@@ -22,6 +22,8 @@ Qwen3 8B retenu après comparaison locale pour la compréhension ;
 gain wake word 2,5 jugé satisfaisant par l'utilisateur, diagnostic disponible ;
 capture wake word et demande sur un flux continu implémentée et testée
 sur audio synthétique, fonctionnement confirmé par l'utilisateur ;
+tâches datées et suppression confirmée des notes/tâches implémentées,
+essais au microphone encore à effectuer ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -43,7 +45,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50 |
 | Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | Piper 1.8.0 sur CPU, `fr_FR-siwis-medium`, WAV en mémoire et pygame-ce |
 | Outils Windows | [application.py](src/jarvis/tools/application.py) | pywin32/COM, raccourcis du menu Démarrer, `os.startfile` |
-| Notes persistantes | [notes.py](src/jarvis/tools/notes.py) | SQLite standard, `%LOCALAPPDATA%\Jarvis\notes.sqlite3`, ajout/lecture/recherche |
+| Notes et tâches persistantes | [notes.py](src/jarvis/tools/notes.py) | SQLite standard, `%LOCALAPPDATA%\Jarvis\notes.sqlite3`, notes libres et tâches datées, suppression confirmée |
 | Heure et sortie de Jarvis | [time.py](src/jarvis/tools/time.py), [shutdown.py](src/jarvis/tools/shutdown.py) | Bibliothèque standard ; aucune extinction de Windows |
 
 Edge TTS et ses dépendances spécifiques ont été retirés. `httpx`, déjà utilisé
@@ -77,8 +79,9 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Un échec TTS stoppe l'interaction au lieu de continuer silencieusement.
   Les erreurs fatales renvoient le code 1 ; `Ctrl+C` termine avec nettoyage.
   Le client HTTP Ollama et le mixer sont fermés en sortie.
-- Cinq outils exposés au modèle : ouverture d'application, heure courante,
-  ajout d'une note, dernières notes et recherche dans les notes.
+- Onze outils exposés au modèle : ouverture d'application, heure courante,
+  ajout/lecture/recherche/suppression d'une note, ajout d'une tâche,
+  programme du jour, consultation par date, liste des tâches et suppression d'une tâche.
   Une liste d'autorisation indépendante du modèle contrôle les noms, les
   arguments attendus et leurs types avant exécution. Les outils inconnus,
   arguments invalides et exceptions sont signalés et conservés dans l'historique.
@@ -103,9 +106,18 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Notes locales : ajout explicite sans confirmation supplémentaire, texte
   limité à 1 000 caractères, date UTC et identifiant persistants. Lecture et
   recherche textuelle sans casse ni accents, cinq résultats maximum ; aucune
-  modification, suppression ou mémoire automatique des conversations.
-  Les résultats sont prononcés sans reformulation ni écoute de suivi déclenchée
-  par la ponctuation du contenu.
+  modification ou mémoire automatique des conversations.
+  Les consultations réussies sont présentées naturellement par le modèle
+  local, sans accès aux outils ; les actions et erreurs gardent leurs résultats
+  exacts. La ponctuation du contenu ou du résumé n'active pas l'écoute de suivi.
+- Tâches : date prévue locale et création UTC, table distincte dans la même
+  base, sans conversion des notes existantes. Aujourd'hui et retards sont
+  lus séparément ; liste générale paginée. Aucun rappel ni statut terminé.
+- Suppression d'une note ou tâche : correspondance unique par numéro ou
+  extrait littéral sans casse/accents, relecture et confirmation vocale
+  obligatoire. Pas de suppression groupée ; ambiguïté refusée. La base
+  est fermée pendant l'écoute, puis la version confirmée est vérifiée
+  avant suppression.
 - Historique limité à 20 demandes, message système conservé, suppression des
   anciens tours complets sans séparer leurs échanges d'outils.
 - Cinq cycles d'outils exécutables au maximum par demande ; les appels du
@@ -578,6 +590,170 @@ ne sont pas précisés. Les cas particuliers ci-dessus ne sont donc pas tous
 considérés comme validés individuellement. Aucun test automatique relancé
 pour cette mise à jour documentaire et la publication du lot.
 
+## Tâches datées et suppression confirmée — 27 octobre 2026
+
+Lot sur `feat/dated-tasks-and-confirmed-deletion`, sans commit ni push.
+Choix utilisateur : programme du jour incluant les retards dans un groupe
+distinct ; suppression après identification et relecture ; ajout, consultation
+et suppression seulement, sans statut terminé.
+
+- [notes.py](src/jarvis/tools/notes.py) : table `tasks` additive,
+  contenu limité à 1 000 caractères, échéance locale, création UTC,
+  agenda du jour et liste générale paginée. Les notes existantes restent intactes.
+- Dates prises dans la transcription : aujourd'hui, demain, après-demain,
+  prochaine occurrence d'un jour de semaine (aujourd'hui inclus), ou date
+  complète JJ/MM/AAAA / AAAA-MM-JJ. Les dates non reconnues sont refusées
+  explicitement ; les dates relatives sont résolues en Python à chaque usage.
+- [main.py](src/jarvis/main.py) : dix outils autorisés avec validation stricte,
+  copie du texte source, déduplication d'ajout de tâche, une suppression
+  par type et demande. Confirmation vocale commune à l'ouverture et aux
+  suppressions ; `oui` entier uniquement, sans nouveau wake word.
+- Les résultats sont prononcés directement, sans reformulation LLM.
+  Une ambiguïté annonce les numéros et demande de refaire une demande précise
+  avec le wake word ; aucune sélection automatique.
+- Le vrai Qwen3 a proposé une date absente lors d'un ajout sans échéance :
+  le garde-fou refuse l'écriture et pose une question de date. La réponse
+  de suivi est associée au texte de la demande initiale, sans réutiliser
+  arbitrairement l'ancien historique.
+- La confirmation n'immobilise pas SQLite. Le DELETE conditionnel vérifie
+  identifiant, contenu, création et échéance ; un élément changé ou disparu
+  n'est pas annoncé comme supprimé. Une erreur TTS pendant la confirmation
+  interrompt Jarvis, sans suppression.
+
+Validations : [test_tasks_and_deletion.py](tests/test_tasks_and_deletion.py),
+[test_main.py](tests/test_main.py) et
+[test_local_models.py](tests/test_local_models.py). Bases temporaires
+uniquement, aucune note personnelle utilisée ou effacée.
+
+Commandes réellement exécutées :
+
+```powershell
+uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q
+$env:JARVIS_TEST_LOCAL_MODELS = "1"
+$env:JARVIS_TEST_OLLAMA = "1"
+uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -p test_local_models.py -q
+uv run --offline --no-sync python -m compileall -q src tests
+git diff --check
+```
+
+- Suite standard : **163 tests découverts, 154 réussis, 9 intégrations ignorées**.
+- Intégrations locales : **9 réussies**, avec Piper, Whisper, OpenWakeWord
+  et Ollama réels selon les scénarios, sortie audio virtuelle.
+- Les nouveaux scénarios Qwen vérifient ajout daté, consultation du jour,
+  liste générale, suppression de note acceptée, suppression de tâche refusée,
+  puis ajout sans date avec précision « demain » sans nouveau wake word.
+- Pylance : aucune erreur dans les deux modules modifiés et les trois fichiers
+  de tests examinés ; seulement des informations sur des paramètres de callback
+  inutilisés. Compilation et vérification du diff réussies.
+
+Essais au microphone de ce lot à effectuer : ajout pour demain, programme
+du jour avec retards, suppression confirmée puis refusée, précision de date.
+Pas de notification automatique, de statut terminé, de modification,
+de suppression groupée ni d'annulation d'une suppression confirmée.
+
+### Ajustement : moments de la journée et confirmations naturelles
+
+« Ce matin », « cet après-midi », « cette après midi » et « ce soir » sont
+résolus comme aujourd'hui (variantes avec/sans trait d'union acceptées).
+La date locale est calculée côté Python ; aucun horaire ni report automatique
+au lendemain si la période est déjà passée. Le contrôle de provenance accepte
+aussi que Qwen normalise ces expressions en « aujourd'hui », sans autoriser
+une date du jour depuis « demain matin » ou « hier soir ».
+
+Les confirmations demandent simplement « Voulez-vous ouvrir … ? » et,
+après relecture, « Voulez-vous supprimer définitivement cet élément ? ».
+L'instruction répétitive « Répondez oui ou non » a été retirée ; seul « oui »
+entier reste accepté, les règles de refus/silence/erreur restent inchangées.
+
+Vérifications de cet ajustement :
+- Suite standard : **166 tests, 157 réussis, 9 intégrations ignorées**.
+- Avec `JARVIS_TEST_OLLAMA=1`, les **3 tests d'intégration Qwen réussissent**
+  (6 tests audio ignorés), incluant les quatre formulations de moments du
+  jour enregistrées dans la catégorie aujourd'hui, sur une base temporaire.
+- Aucun nouvel essai physique au microphone effectué.
+
+### Consultation des tâches de demain ou d'un autre jour
+
+Ajout de `get_tasks_for_date` dans [notes.py](src/jarvis/tools/notes.py),
+exposé et validé par [main.py](src/jarvis/main.py). Réutilisation du résolveur
+de dates et de la pagination de la liste générale : demain, après-demain,
+jour de semaine ou date complète. La date résolue est annoncée, seuls les
+éléments de cette date sont lus. Au-delà de cinq résultats, la suite conserve
+le filtre de date. Le programme d'aujourd'hui garde ses groupes jour/retards.
+L'ajout pour demain était déjà disponible, sans modification de stockage.
+
+Vérifications réellement exécutées :
+- Suite standard (`unittest discover -s tests -q`, via `uv run --offline --no-sync`,
+  avec `-W error::ResourceWarning`) : **169 tests, 160 réussis, 9 ignorés**.
+- Avec `JARVIS_TEST_OLLAMA=1`, les **3 tests d'intégration Qwen réussissent**
+  (6 tests audio ignorés), incluant les consultations demain, lundi et
+  15/12/2026, sur une base temporaire.
+- Tests SQLite : exclusion des autres jours, date vide, changement de jour,
+  dates relatives et complètes, pagination filtrée, arguments invalides.
+- `compileall -q src tests` et `git diff --check` réussis ; aucun diagnostic
+  Pylance dans les deux modules modifiés.
+- Pas d'essai physique au microphone de cette consultation. Aucune dépendance,
+  configuration ou donnée personnelle modifiée ; aucun commit ni push.
+
+### Présentation naturelle des consultations
+
+Choix utilisateur : consultations naturelles, confirmations d'action précises.
+[main.py](src/jarvis/main.py) reformule uniquement les lots de consultations
+réussies de notes et tâches. Les ajouts, suppressions, confirmations,
+ambiguïtés, erreurs et lots mêlant action et lecture sont prononcés tels quels.
+
+La reformulation est un appel Qwen séparé, sans outil ni historique de
+conversation : uniquement la demande actuelle et les résultats dans un objet
+JSON, avec consigne de traiter les contenus comme des données. Consignes :
+phrases naturelles, tutoiement, conservation des éléments, noms, nombres,
+dates, groupes jour/retards, limites et pagination ; pas de question de suivi.
+Les numéros et dates de création ne sont plus récités systématiquement.
+
+Les données SQLite ne sont pas modifiées par la présentation. Le modèle
+ne peut déclencher aucune action pendant cette étape. Un résumé ne réarme pas
+l'écoute de suivi, même s'il se termine par un point d'interrogation.
+Un seul appel supplémentaire, avec les limites existantes de 512 tokens et
+60 secondes de timeout HTTP. Réponse vide, tronquée, appel d'outil ou panne :
+avertissement explicite et lecture des résultats originaux, sans réexécution.
+Les dates de tâches sont vérifiées : une date unique omise est rappelée en
+tête ; plusieurs échéances dont une est omise entraînent une lecture exacte.
+
+Limite : les consignes et contrôles de dates ne garantissent pas la fidélité
+sémantique totale du modèle. Les résultats exacts restent dans la console et
+l'historique d'outils ; pas de stockage du résumé dans les notes/tâches.
+Cette étape ajoute de la latence locale ; essai au microphone à effectuer.
+
+Vérifications :
+- Suite standard via `uv run --offline --no-sync python -W error::ResourceWarning
+  -m unittest discover -s tests -q` : **175 tests, 165 réussis, 10 ignorés**.
+- Avec `JARVIS_TEST_OLLAMA=1`, **4 tests d'intégration Qwen réussis**, 6 tests
+  audio ignorés. Vérification des consultations de notes et tâches,
+  dates dont un jour vide, éléments du jour, retards, montant de 42 euros et
+  indication de pagination. Bases temporaires et données synthétiques.
+- Dernier passage avec `JARVIS_TEST_LOCAL_MODELS=1` et `JARVIS_TEST_OLLAMA=1` :
+  **10 intégrations réussies**, incluant les modèles audio réels et une
+  sortie audio virtuelle. Compilation et `git diff --check` réussis ;
+  aucun diagnostic Pylance dans l'orchestrateur et ses tests, seulement deux
+  informations préexistantes sur des paramètres de callback dans les
+  intégrations.
+- Tests simulés : contexte isolé sans outils, résumé prononcé, absence de
+  suivi, erreurs sans reformulation, actions inchangées, lot mixte inchangé,
+  panne, troncature, réponse vide, appel d'outil refusé, dates omises.
+
+### Retour utilisateur sur les consultations naturelles
+
+Le 27 octobre 2026, l'utilisateur indique « ça marche super bien » après
+essai des dernières évolutions. Ce retour confirme sa satisfaction dans
+son usage réel, sans valider individuellement tous les scénarios précédents.
+Il signale une difficulté lors de l'ajout d'une tâche à une date précise,
+liée au format attendu. La formulation et la transcription exactes ne sont
+pas disponibles ; la cause n'est donc pas établie.
+
+Correction volontairement reportée à sa demande. À reprendre ultérieurement
+avec un exemple de demande et sa transcription avant d'adapter le traitement
+des dates. Aucun changement de code ni test relancé pour cette mise à jour
+documentaire.
+
 ## Essais matériels rapportés par l'utilisateur
 
 Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :
@@ -616,15 +792,17 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    d'une lecture bloquée. Le timeout HTTP n'est pas un timeout global.
 5. **Actions Windows** : la résolution refuse désormais les ambiguïtés et
    le code impose une confirmation vocale. Tester cette nouvelle interaction
-   au microphone. Aucun outil destructif n'est exposé ; conserver cette
-   restriction. Le filtrage des répétitions porte sur le nom normalisé au sein
+   au microphone. Aucune action destructive Windows n'est exposée ; la
+   suppression est limitée aux notes/tâches et exige confirmation.
+   Le filtrage des répétitions porte sur le nom normalisé au sein
    d'une demande, pas sur les alias différents d'une même application.
    Une nouvelle demande exige une nouvelle confirmation et peut relancer
    une application : il n'existe pas d'idempotence persistante.
 6. **Modèles corrompus** : la préparation réutilise les fichiers non vides ;
    pour réparer un fichier corrompu, le déplacer puis relancer la préparation.
 7. **Notes locales** : fonctionnement après relancement et recherche vocale
-   confirmés par l'utilisateur.
+   confirmés par l'utilisateur. Tester au microphone le nouveau programme
+   du jour et les suppressions confirmées/refusées de notes et tâches.
    Le contenu dépend de Whisper et l'intention du modèle ; privilégier
    « Prends une note… ». Sauvegarder la base hors de Jarvis si nécessaire ;
    elle n'est ni chiffrée ni sauvegardée automatiquement.
@@ -632,4 +810,4 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    la latence complète avant d'ajuster les seuils ou d'étendre les outils.
 
 Pas de réécriture, interface graphique, mémoire persistante automatique ou
-nouvel outil sensible ajouté dans cette étape.
+nouvelle action Windows ajoutée dans cette étape.

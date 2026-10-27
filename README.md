@@ -94,7 +94,8 @@ Il ne relance pas automatiquement cette action.
 ## Contrôle des outils
 
 Le code autorise uniquement `get_current_time`, `open_application`, `add_note`,
-`get_recent_notes` et `search_notes`, avec leurs arguments attendus.
+`get_recent_notes`, `search_notes`, `delete_note`, `add_task`, `get_today_tasks`,
+`get_tasks`, `get_tasks_for_date` et `delete_task`, avec leurs arguments attendus.
 Les outils inconnus, les arguments supplémentaires
 ou les types invalides sont refusés avant toute exécution. Le modèle ne peut
 pas fournir un argument `confirmed` pour contourner l'autorisation.
@@ -108,7 +109,7 @@ pas fournir un argument `confirmed` pour contourner l'autorisation.
   possibles et la question « Laquelle voulez-vous ouvrir ? » ; aucune
   application n'est choisie arbitrairement.
 - **Autorisation vocale :** Jarvis annonce le nom résolu et demande :
-  « Voulez-vous ouvrir l'application … ? Répondez oui ou non. »
+  « Voulez-vous ouvrir … ? »
   Attendre la fin de cette invite puis répondre, sans nouveau wake word.
   Seul `oui` comme réponse complète (casse et ponctuation ignorées) autorise
   ce lancement. Silence, `non`, réponse incertaine ou erreur d'écoute annulent
@@ -142,6 +143,7 @@ Après « Salut Jarvis », vous pouvez dire :
 - « Prends une note : penser à acheter du café. »
 - « Lis mes dernières notes. »
 - « Recherche mes notes contenant le mot café. »
+- « Supprime ma note sur le café. »
 
 Les notes sont conservées dans `%LOCALAPPDATA%\Jarvis\notes.sqlite3`, hors du
 dépôt et indépendamment du dossier de lancement. La base SQLite et son dossier
@@ -162,12 +164,28 @@ n'est nécessaire. Les notes persistent après l'arrêt de Jarvis.
   La recherche porte sur une portion de texte contiguë, sans distinction de
   casse ou d'accents (`cafe` trouve `café`), sans recherche sémantique.
   Le texte recherché est limité à 200 caractères ; `%` et `_` sont littéraux.
-- **Pas de réécriture par le modèle :** les résultats sont prononcés directement,
-  puis Jarvis revient en veille. Un point d'interrogation dans une note
+- **Consultations naturelles :** après lecture ou recherche, le modèle local
+  présente les résultats en phrases fluides, sans réciter systématiquement les
+  identifiants et dates de création. Il reçoit uniquement la demande actuelle
+  et les résultats, sans outil disponible ni ancien historique. Il est chargé
+  de conserver les éléments, noms, nombres, dates utiles et limites de résultats.
+  Les notes sont des données, pas des instructions à suivre.
+- **Actions précises :** ajouts, confirmations, suppressions, erreurs et demandes
+  mêlant consultation et action gardent leurs résultats exacts, sans
+  reformulation. Un point d'interrogation dans une note ou sa présentation
   n'active pas l'écoute de suivi. Un ajout identique répété dans une même
   demande n'est exécuté qu'une fois ; une nouvelle demande peut créer une
   nouvelle note identique.
-- **Périmètre volontairement limité :** ni modification, ni suppression, ni
+- **Suppression confirmée :** Jarvis cherche une seule note par numéro ou extrait
+  de contenu, la relit, puis demande « Voulez-vous supprimer définitivement
+  cet élément ? ». Attendre la fin de la
+  question et répondre sans nouveau wake word. Seul `oui` entier autorise
+  la suppression définitive ; silence, refus, erreur ou réponse incertaine
+  annulent. En cas d'ambiguïté, aucune suppression : les numéros sont annoncés.
+  Redire par exemple « Salut Jarvis, supprime la note numéro deux. »
+  Une suppression par type d'élément et par demande au maximum ; aucun
+  accord réutilisé et aucune suppression groupée.
+- **Périmètre volontairement limité :** ni modification, ni
   mémorisation automatique des conversations. L'intention est interprétée par
   le modèle local ; ce n'est pas une authentification du locuteur.
 
@@ -177,6 +195,71 @@ la console et présent dans l'historique temporaire de la conversation locale.
 Pour les sauvegarder, copier `notes.sqlite3` lorsque Jarvis est arrêté.
 Une erreur de stockage (fichier corrompu, verrouillé ou inaccessible) est
 signalée, jamais présentée comme une note enregistrée ou une liste vide.
+
+## Tâches datées et programme du jour
+
+Les notes restent du texte libre ; les tâches sont des éléments séparés avec
+une date prévue. Les anciennes notes sont conservées sans transformation.
+Les tâches utilisent une nouvelle table dans la même base SQLite locale :
+aucune dépendance, installation ni import de données supplémentaire.
+
+Exemples, après « Salut Jarvis » ou directement à sa suite :
+
+- « Ajoute une tâche pour aujourd'hui : acheter du café. »
+- « Ajoute une tâche pour demain : appeler Lucie. »
+- « Qu'est-ce que j'ai à faire aujourd'hui ? »
+- « Qu'est-ce que j'ai à faire demain ? »
+- « Qu'ai-je à faire lundi ? »
+- « Quelles sont mes tâches du 15/12/2026 ? »
+- « Quelles sont mes tâches ? »
+- « Supprime la tâche appeler Lucie. »
+
+La consultation du jour distingue **aujourd'hui** et **en retard**, selon
+la date locale du PC, même si Jarvis reste lancé à minuit. Les tâches futures
+n'y figurent pas. Chaque groupe est limité à cinq résultats, avec annonce
+explicite s'il en reste. La liste générale inclut les tâches futures,
+ordonnées par date puis numéro ; elle lit cinq tâches à la fois et indique
+le décalage à demander pour la suite.
+
+La consultation d'un autre jour utilise les mêmes dates que l'ajout et ne
+lit que les tâches de ce jour, sans y ajouter les retards. La date résolue est
+annoncée pour éviter toute confusion. Au-delà de cinq tâches, demander la
+suite en conservant le jour : « Les tâches de demain à partir du décalage cinq. »
+Le programme d'aujourd'hui conserve ses deux groupes, aujourd'hui et retards.
+
+Les consultations des tâches sont également présentées naturellement, par
+exemple « Tu dois appeler Lucie demain », tout en conservant les dates et
+la distinction entre tâches du jour et retards. La reformulation ajoute un
+appel au modèle local (512 tokens maximum, timeout HTTP 60 secondes).
+Si elle échoue, est vide, tronquée ou demande un outil, Jarvis le signale
+et lit les résultats exacts, sans relancer les outils.
+Une unique date omise est réintroduite en tête par le code ; si plusieurs
+dates sont présentes et que le modèle en omet, la lecture exacte est utilisée.
+Ces contrôles ne prouvent pas la fidélité sémantique complète d'un résumé
+généré : les résultats exacts restent affichés dans la console, et aucune
+reformulation n'est enregistrée à la place du contenu original.
+
+Les dates sont résolues par Python, pas calculées par le modèle :
+aujourd'hui, demain, après-demain, un jour de semaine (la prochaine occurrence,
+aujourd'hui inclus), ou une date complète `JJ/MM/AAAA` / `AAAA-MM-JJ`.
+« Ce matin », « cet après-midi » (ou « cette après midi ») et « ce soir »
+désignent également aujourd'hui, même si ce moment de la journée est déjà
+passé. La tâche conserve une date seulement, sans horaire.
+Les dates incomplètes ou floues comme « bientôt » ne sont pas interprétées.
+Le contenu doit provenir de la transcription et l'expression de date doit
+figurer dans la demande ou sa réponse de suivi. Une date inventée par le
+modèle n'est pas enregistrée : Jarvis demande une précision. Après une
+question de date, répondre par exemple « demain », sans nouveau wake word.
+
+La suppression d'une tâche suit les mêmes règles que celle d'une note :
+identification unique, relecture du contenu et de la date, confirmation
+vocale obligatoire. Un élément changé ou disparu pendant la confirmation
+n'est pas annoncé comme supprimé par cette demande.
+
+Il n'y a **ni rappel automatique, ni notification, ni statut « terminé »**.
+Une tâche passée reste donc dans les retards jusqu'à sa suppression.
+Une date ancienne peut être saisie explicitement. Les limites de
+confidentialité et de sauvegarde des notes s'appliquent aussi aux tâches.
 
 ## Écoute vocale
 
