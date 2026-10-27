@@ -1,3 +1,5 @@
+import re
+
 import httpx
 import ollama
 import sounddevice as sd
@@ -14,10 +16,58 @@ from jarvis.voice import text_to_speech as tts
 from jarvis.voice import wake_word
 
 
+def _confirm_application(name: str) -> bool:
+    _say(f"Voulez-vous ouvrir l'application {name} ? Répondez oui ou non.")
+    try:
+        audio = stt.record_audio()
+        if audio is None:
+            print("Confirmation annulée : aucune parole détectée.")
+            return False
+        transcript = stt.audio_transcription(audio)
+    except (OSError, RuntimeError, sd.PortAudioError) as error:
+        print(f"Confirmation annulée : erreur d'écoute : {error}")
+        return False
+    print(f"Confirmation : {transcript}")
+    if shutdown.is_exit_command(transcript):
+        raise KeyboardInterrupt
+    normalized = " ".join(re.sub(r"[^\w\s]", " ", transcript.casefold()).split())
+    return normalized == "oui"
+
+
+def open_application(app_name: str) -> str:
+    """
+    Demande une confirmation vocale avant d'ouvrir une application Windows.
+
+    Utiliser uniquement pour une demande explicite d'ouverture.
+    Un nom ambigu, un refus ou une absence de confirmation n'ouvre rien.
+
+    Args:
+        app_name: Nom de l'application demandée, sans chemin ni URL.
+    """
+    return application.open_application(app_name, confirm=_confirm_application)
+
+
 available_functions = {
-    "open_application": application.open_application,
+    "open_application": open_application,
     "get_current_time": time.get_current_time,
 }
+
+
+def _validate_tool_call(function_name: str, arguments: object) -> str | None:
+    if (function_name not in {"open_application", "get_current_time"}
+            or function_name not in available_functions):
+        return f"Erreur : outil inconnu '{function_name}'."
+    if not isinstance(arguments, dict) or not all(isinstance(key, str) for key in arguments):
+        return "Erreur : les arguments d'un outil doivent être un objet à clés textuelles."
+    expected = {"app_name"} if function_name == "open_application" else set()
+    if set(arguments) != expected:
+        return f"Erreur : arguments invalides pour {function_name} ; attendus : {sorted(expected)}."
+    if function_name == "open_application":
+        name = arguments.get("app_name")
+        if not isinstance(name, str) or not name.strip():
+            return "Erreur : app_name doit être un nom d'application non vide."
+    return None
+
 
 SYSTEM_PROMPT = (
     "Tu es JARVIS, un assistant personnel sur Windows. "
@@ -29,7 +79,12 @@ SYSTEM_PROMPT = (
     "d'information que tu peux traiter toi-même, réponds directement "
     "sans outil. "
     "N'invente jamais de nom d'outil ou de fonction. "
-    "N'utilise que les outils qui te sont fournis."
+    "N'utilise que les outils qui te sont fournis. "
+    "L'ouverture d'une application exige une confirmation vocale gérée par Jarvis. "
+    "Ne confirme jamais à la place de l'utilisateur. "
+    "Après un refus, une ambiguïté ou une erreur d'outil, explique le résultat "
+    "sans retenter l'ouverture dans la même demande. "
+    "N'annonce une application comme ouverte que si le résultat de l'outil l'indique."
 )
 
 
@@ -95,10 +150,14 @@ def _run(client: ollama.Client) -> None:
 
     _say("Jarvis est prêt, en local. Dites 'exit' pour quitter.")
 
-    while active:
-        wake_word.wait_for_wake_word()
+    follow_up = False
 
-        _say("Je vous écoute.")
+    while active:
+        # Après une question de Jarvis, une seule écoute sans wake word.
+        awaiting_reply, follow_up = follow_up, False
+        if not awaiting_reply:
+            wake_word.wait_for_wake_word()
+            _say("Je vous écoute.")
 
         try:
             audio = stt.record_audio()
@@ -107,7 +166,10 @@ def _run(client: ollama.Client) -> None:
             _say("La capture audio a échoué. Réessayons.")
             continue
         if audio is None:
-            _say("Je n'ai pas entendu de commande.")
+            if awaiting_reply:
+                print("Pas de réponse, retour en veille.")
+            else:
+                _say("Je n'ai pas entendu de commande.")
             continue
 
         try:
@@ -144,6 +206,7 @@ def _run(client: ollama.Client) -> None:
 
         tool_rounds = 0
         action_attempted = False
+        application_requests: set[str] = set()
 
         while True:
             try:
@@ -152,7 +215,7 @@ def _run(client: ollama.Client) -> None:
                     messages=messages,
                     options={"num_predict": MAX_RESPONSE_TOKENS},
                     tools=[
-                        application.open_application,
+                        open_application,
                         time.get_current_time,
                     ],
                 )
@@ -197,12 +260,23 @@ def _run(client: ollama.Client) -> None:
                     _say(limit_message)
                     break
                 tool_rounds += 1
+                executed_results: list[str] = []
+                application_attempted = False
                 for tool_call in tool_calls:
                     function_name = tool_call.function.name
                     arguments = tool_call.function.arguments
 
-                    if function_name not in available_functions:
-                        result = f"Erreur : outil inconnu '{function_name}'."
+                    validation_error = _validate_tool_call(function_name, arguments)
+                    if validation_error is None and function_name == "open_application":
+                        request_key = application.normalize_name(arguments["app_name"])
+                        if request_key in application_requests:
+                            validation_error = (
+                                "Erreur : ouverture déjà traitée pendant cette demande ; non répétée."
+                            )
+                        else:
+                            application_requests.add(request_key)
+                    if validation_error is not None:
+                        result = validation_error
                     else:
                         print(
                             f"Appel de {function_name} "
@@ -214,14 +288,30 @@ def _run(client: ollama.Client) -> None:
                             result = available_functions[function_name](
                                 **arguments
                             )
+                        except application.ApplicationLookupError as error:
+                            result = str(error)
                         except Exception as error:
                             result = f"Erreur pendant l'exécution : {error}"
+                        executed_results.append(str(result))
+                        if function_name == "open_application":
+                            application_attempted = True
+                    print(f"Résultat de {function_name} : {result}")
 
                     messages.append({
                         "role": "tool",
                         "name": function_name,
                         "content": str(result),
                     })
+
+                # Une ouverture se conclut par son résultat réel, sans reformulation
+                # du modèle qui pourrait l'altérer ou poser une question inutile.
+                if application_attempted:
+                    answer = " ".join(executed_results)
+                    messages.append({"role": "assistant", "content": answer})
+                    print(f"JARVIS : {answer}")
+                    _say(answer)
+                    follow_up = answer.rstrip().endswith("?")
+                    break
 
                 # Retourner vers Ollama avec les résultats des outils.
                 continue
@@ -239,6 +329,7 @@ def _run(client: ollama.Client) -> None:
                 break
             print(f"JARVIS : {answer}")
             _say(answer)
+            follow_up = answer.rstrip().endswith("?")
             break
 
 
