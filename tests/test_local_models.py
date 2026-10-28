@@ -323,6 +323,70 @@ class LocalModelsTests(TestCase):
     "Activer JARVIS_TEST_OLLAMA=1 avec Ollama local disponible.",
 )
 class LocalNotesOllamaTests(TestCase):
+    def test_real_model_unloads_while_listening_then_reloads_with_history(self):
+        import ollama
+        from time import sleep
+        from jarvis import main
+        from jarvis.config import OLLAMA_HOST, OLLAMA_MODEL
+
+        with ollama.Client(
+            host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
+        ) as client:
+            chat = client.chat
+            snapshots = []
+            captures = 0
+
+            def loaded():
+                return any(model.model == OLLAMA_MODEL for model in client.ps().models)
+
+            def capture():
+                nonlocal captures
+                captures += 1
+                if captures == 2:
+                    self.assertTrue(loaded())
+                    started = perf_counter()
+                    deadline = started + 90
+                    while loaded() and perf_counter() < deadline:
+                        sleep(1)
+                    self.assertFalse(loaded(), "Le modèle reste chargé après 90 secondes.")
+                    print(f"LLM déchargé pendant la veille après {perf_counter() - started:.1f}s.")
+                return "audio"
+
+            def checked_chat(**kwargs):
+                self.assertEqual(kwargs["keep_alive"], 60)
+                snapshots.append(list(kwargs["messages"]))
+                response = chat(**kwargs)
+                self.assertTrue(loaded())
+                return response
+
+            tools = {
+                name: Mock(return_value="Ouverture de Steam annulée.")
+                for name in main.available_functions
+            }
+            with (
+                patch.object(main, "_prepare", return_value=client),
+                patch.object(main.wake_word, "record_command", side_effect=capture),
+                patch.object(main.stt, "audio_transcription",
+                             side_effect=["Ouvre Steam", "Ouvre Steam", "exit"]),
+                patch.object(main.tts, "speak", return_value=True),
+                patch.object(main.tts, "close"),
+                patch.dict(main.available_functions, tools),
+                patch.object(client, "chat", side_effect=checked_chat),
+            ):
+                self.assertEqual(main.main(), 0)
+            self.assertEqual(len(snapshots), 2)
+            self.assertEqual(snapshots[1][:len(snapshots[0])], snapshots[0])
+            self.assertTrue(any(
+                isinstance(message, dict) and message.get("role") == "tool"
+                and message.get("name") == "open_application"
+                for message in snapshots[1]
+            ))
+            tools["open_application"].assert_called_with(app_name="Steam")
+            self.assertEqual(tools["open_application"].call_count, 2)
+            for name, tool in tools.items():
+                if name != "open_application":
+                    tool.assert_not_called()
+
     def test_real_model_keeps_tools_during_long_session(self):
         import ollama
         from jarvis import main

@@ -8,7 +8,10 @@ import httpx
 import ollama
 
 from jarvis import main as jarvis
-from jarvis.config import MAX_RESPONSE_TOKENS, OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST, OLLAMA_MODEL
+from jarvis.config import (
+    MAX_RESPONSE_TOKENS, OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST,
+    OLLAMA_KEEP_ALIVE_SECONDS, OLLAMA_MODEL,
+)
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,7 @@ def benchmark(models: list[str], repeats: int) -> bool:
                 for index, case in enumerate(CASES):
                     started = perf_counter()
                     response = client.chat(
+                        keep_alive=OLLAMA_KEEP_ALIVE_SECONDS,
                         model=model, messages=[
                             {"role": "system", "content": jarvis.SYSTEM_PROMPT},
                             {"role": "user", "content": case.request},

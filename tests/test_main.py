@@ -290,6 +290,7 @@ class MainWakeWordTests(TestCase):
                 "num_ctx": 8192, "num_predict": 512, "temperature": 0, "seed": 42,
             })
             self.assertFalse(kwargs["think"])
+            self.assertEqual(kwargs["keep_alive"], 60)
             return self.response()
 
         self.client.chat.side_effect = chat
@@ -1194,6 +1195,7 @@ class NotesOrchestrationTests(TestCase):
         for index in (1, 3):
             kwargs = self.client.chat.call_args_list[index].kwargs
             self.assertNotIn("tools", kwargs)
+            self.assertEqual(kwargs["keep_alive"], 60)
             self.assertEqual(len(kwargs["messages"]), 2)
             self.assertIn("Penser au café ?", kwargs["messages"][1]["content"])
 
