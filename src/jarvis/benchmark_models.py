@@ -8,7 +8,7 @@ import httpx
 import ollama
 
 from jarvis import main as jarvis
-from jarvis.config import MAX_RESPONSE_TOKENS, OLLAMA_HOST, OLLAMA_MODEL
+from jarvis.config import MAX_RESPONSE_TOKENS, OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST, OLLAMA_MODEL
 
 
 @dataclass(frozen=True)
@@ -88,7 +88,10 @@ def benchmark(models: list[str], repeats: int) -> bool:
                             {"role": "user", "content": case.request},
                         ],
                         tools=list(jarvis.available_functions.values()), think=False,
-                        options={"num_predict": MAX_RESPONSE_TOKENS, "temperature": 0, "seed": 42},
+                        options={
+                            "num_ctx": OLLAMA_CONTEXT_TOKENS,
+                            "num_predict": MAX_RESPONSE_TOKENS, "temperature": 0, "seed": 42,
+                        },
                     )
                     elapsed = perf_counter() - started
                     timings.append(elapsed)

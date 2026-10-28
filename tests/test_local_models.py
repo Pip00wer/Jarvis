@@ -323,6 +323,139 @@ class LocalModelsTests(TestCase):
     "Activer JARVIS_TEST_OLLAMA=1 avec Ollama local disponible.",
 )
 class LocalNotesOllamaTests(TestCase):
+    def test_real_model_keeps_tools_during_long_session(self):
+        import ollama
+        from jarvis import main
+        from jarvis.config import OLLAMA_HOST
+
+        requests = []
+        expected = []
+        for index in range(6):
+            requests.extend([
+                f"Prends une note : repère {index}, acheter du café et ranger le bureau",
+                "Ouvre Steam",
+                "Mets le volume de Chrome à 30 %.",
+                "Ne lance pas Steam.",
+                "Mets la musique en pause.",
+            ])
+            expected.extend([
+                ("add_note", {"content": f"repère {index}, acheter du café et ranger le bureau"}),
+                ("open_application", {"app_name": "Steam"}),
+                ("control_app_volume", {"app_name": "Chrome", "action": "set", "value": 30}),
+                (None, {}),
+                ("control_playback", {"action": "pause"}),
+            ])
+
+        with ollama.Client(
+            host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
+        ) as client:
+            chat = client.chat
+            prompt_sizes = []
+            stubs = {
+                name: Mock(return_value="Action de test traitée.")
+                for name in main.available_functions
+            }
+            stubs["add_note"].side_effect = lambda content: f"Note 1 enregistrée : {content}"
+            stubs["open_application"].return_value = "Ouverture de Steam annulée."
+            stubs["control_app_volume"].return_value = "chrome.exe, 1 session(s). Session 1 : Volume à 30 %."
+            stubs["control_playback"].return_value = "Commande pause envoyée au lecteur multimédia."
+
+            def checked_chat(**kwargs):
+                index = len(prompt_sizes)
+                self.assertEqual(kwargs["options"]["num_ctx"], 8192)
+                self.assertEqual(kwargs["messages"][0]["content"], main.SYSTEM_PROMPT)
+                self.assertLessEqual(
+                    main._history_size(kwargs["messages"][1:]),
+                    main.OLLAMA_CONTEXT_TOKENS - main.SYSTEM_TOOLS_TOKEN_BUDGET
+                    - main.MAX_RESPONSE_TOKENS,
+                )
+                response = chat(**kwargs)
+                prompt_sizes.append(response.prompt_eval_count)
+                self.assertIsNotNone(response.prompt_eval_count)
+                self.assertLessEqual(
+                    response.prompt_eval_count,
+                    main.OLLAMA_CONTEXT_TOKENS - main.MAX_RESPONSE_TOKENS,
+                )
+                if index == 0:
+                    self.assertLessEqual(
+                        response.prompt_eval_count, main.SYSTEM_TOOLS_TOKEN_BUDGET,
+                        "Augmenter la réserve système/outils si les consignes ou schémas grandissent.",
+                    )
+                calls = response.message.tool_calls or []
+                name, arguments = expected[index]
+                if name is None:
+                    self.assertEqual(calls, [], requests[index])
+                else:
+                    self.assertEqual(
+                        len(calls), 1,
+                        f"Demande {index + 1} : {requests[index]} => {response.message.content!r}",
+                    )
+                    self.assertEqual(calls[0].function.name, name)
+                    self.assertEqual(calls[0].function.arguments, arguments)
+                return response
+
+            output = StringIO()
+            with (
+                patch.object(main, "_prepare", return_value=client),
+                patch.object(main.wake_word, "record_command", return_value="audio"),
+                patch.object(main.stt, "record_audio", return_value="audio"),
+                patch.object(main.stt, "audio_transcription", side_effect=[*requests, "exit"]),
+                patch.object(main.tts, "speak", return_value=True),
+                patch.object(main.tts, "close"),
+                patch.dict(main.available_functions, stubs),
+                patch.object(client, "chat", side_effect=checked_chat),
+                redirect_stdout(output),
+            ):
+                self.assertEqual(main.main(), 0)
+            self.assertEqual(len(prompt_sizes), len(requests))
+            self.assertIn("anciens échanges retirés", output.getvalue())
+            for name, stub in stubs.items():
+                self.assertEqual(stub.call_count, sum(tool == name for tool, _ in expected))
+            print(
+                f"Session Qwen : {len(requests)} demandes, "
+                f"prompt maximal {max(prompt_sizes)} tokens, outils simulés."
+            )
+
+    def test_real_model_routes_local_application_opening_even_after_false_refusal(self):
+        import ollama
+        from jarvis import main
+        from jarvis.config import OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST, OLLAMA_MODEL
+
+        with ollama.Client(
+            host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
+        ) as client:
+            for history in ([], [
+                {"role": "user", "content": "Ouvre Steam"},
+                {"role": "assistant", "content": (
+                    "Je ne peux pas ouvrir Steam ou contrôler un appareil externe. "
+                    "Pourriez-vous préciser ce que vous souhaitez faire exactement ?"
+                )},
+            ]):
+                for request, expected in (
+                    ("Ouvre Steam", "Steam"), ("Lance Steam", "Steam"),
+                    ("Ouvre Spotify", "Spotify"),
+                    ("N'ouvre pas Steam.", None),
+                    ("Explique-moi comment ouvrir Steam.", None),
+                ):
+                    with self.subTest(request=request, previous_refusal=bool(history)):
+                        response = client.chat(
+                            model=OLLAMA_MODEL,
+                            messages=[{"role": "system", "content": main.SYSTEM_PROMPT},
+                                      *history, {"role": "user", "content": request}],
+                            tools=list(main.available_functions.values()), think=False,
+                            options={
+                                "num_ctx": OLLAMA_CONTEXT_TOKENS,
+                                "num_predict": 512, "temperature": 0, "seed": 42,
+                            },
+                        )
+                        calls = response.message.tool_calls or []
+                        if expected is None:
+                            self.assertEqual(calls, [])
+                        else:
+                            self.assertEqual(len(calls), 1)
+                            self.assertEqual(calls[0].function.name, "open_application")
+                            self.assertEqual(calls[0].function.arguments, {"app_name": expected})
+
     def test_real_model_routes_spoken_dates_without_inventing_or_truncating_them(self):
         import ollama
         from datetime import date

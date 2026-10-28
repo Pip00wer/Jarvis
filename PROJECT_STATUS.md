@@ -1,6 +1,6 @@
 # État du projet Jarvis
 
-Dernière vérification : **27 octobre 2026**.
+Dernière vérification : **28 octobre 2026**.
 
 ## Règles de suivi
 
@@ -29,6 +29,10 @@ implémentés et testés, fonctionnement confirmé par l'utilisateur ;
 contrôles multimédias Windows et volume par application implémentés ;
 retour utilisateur positif sur les commandes générales, réglages par application
 à essayer au microphone ;
+contexte Ollama explicite de 8 192 tokens et historique borné en taille,
+session de 30 demandes avec Qwen réel validée sans actions Windows réelles ;
+discussion prolongée et utilisation de la plupart des outils sans bug
+rapportées par l'utilisateur le 28 octobre ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -40,7 +44,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 
 | Responsabilité | Module | Technologie et configuration actuelle |
 |---|---|---|
-| Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `qwen3:8b`, réflexion désactivée, température zéro, historique en mémoire borné |
+| Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `qwen3:8b`, réflexion désactivée, température zéro, contexte de 8 192 tokens et historique en mémoire borné en taille et en tours |
 | Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
 | Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
 | Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, tampon circulaire de 3 s, même flux micro jusqu'à la fin de la demande |
@@ -138,8 +142,13 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   Le volume par application ajuste toutes les sessions d'un même exécutable
   sur la sortie par défaut, sans toucher au volume général. Une ambiguïté
   entre exécutables différents ou une application absente n'entraîne aucun réglage.
-- Historique limité à 20 demandes, message système conservé, suppression des
-  anciens tours complets sans séparer leurs échanges d'outils.
+- Historique limité à 20 demandes au maximum et à un budget de taille.
+  Contexte Ollama explicite de 8 192 tokens, réserve système/outils de 4 096,
+  réponse de 512 ; les messages restants sont majorés par leur taille JSON
+  UTF-8 avec 64 de marge par message. Suppression des anciens tours complets
+  sans séparer leurs échanges d'outils ; consignes, demande en cours et
+  clarifications préservées. Dépassement irréductible signalé sans appel LLM
+  ni répétition automatique d'action.
 - Cinq cycles d'outils exécutables au maximum par demande ; les appels du
   cycle suivant sont refusés et consignés. Chaque génération a une limite
   de 512 tokens, chaque requête un timeout HTTP de 60 secondes.
@@ -1186,6 +1195,97 @@ et autorise leur publication le 27 octobre 2026. La qualité de transcription
 reste une limite indépendante. Branche de publication :
 feat/concise-action-replies. Prochaine étape : lancement pratique sous
 Windows (étape 4).
+
+## Refus verbal d'ouverture Steam — 27 octobre 2026
+
+L'utilisateur rapporte « Ouvre Steam » puis « Lance Steam » refusés sans
+appel d'outil, avec une affirmation erronée sur un appareil externe.
+Les mêmes demandes avec Qwen réel passent en contexte court, y compris
+après insertion du refus rapporté : la cause contextuelle exacte n'est
+pas reproduite. Le prompt rappelle explicitement open_application pour
+ces deux demandes et l'ouverture locale, sans changer l'outil ni contourner
+la résolution des raccourcis et la confirmation obligatoire.
+
+Test réel ajouté : Steam/Spotify, contexte vierge et après faux refus,
+négation et demande d'explication, dix cas sans exécution des outils.
+Suite standard : **243 tests, 224 réussis, 19 ignorés**.
+Suite Qwen : **10 intégrations réussies, 9 ignorées** (audio non activé),
+incluant les routes tâches, dates et multimédia existantes.
+Essai au microphone après redémarrage nécessaire ; aucune garantie de
+routage pour tous les historiques. Aucun commit ni push.
+
+## Dégradation après plusieurs échanges — 28 octobre 2026
+
+L'utilisateur rapporte une perte de cohérence et de reconnaissance des outils
+après quelques échanges. Le contrôle par nombre de tours ne tenait pas compte
+du volume réel des instructions, des schémas et des résultats.
+
+Mesures avec le vrai Qwen3 8B, sans exécuter les outils :
+
+- Le message système contient 6 780 caractères ; les 16 schémas sérialisés
+  représentent environ 7 437 caractères. La requête « Ouvre Steam » en contexte
+  vierge représente **3 589 tokens de prompt**.
+- Ollama utilisait implicitement **4 096 tokens**. Avec 4 puis 12 tours
+  synthétiques ajoutés, le prompt effectivement évalué atteignait 3 953
+  puis 4 046 tokens au lieu de conserver tout l'historique croissant.
+  La troncature est observée ; le refus exact rapporté par l'utilisateur
+  n'est pas reproduit dans cette mesure et ne peut pas lui être attribué
+  exclusivement.
+- Le passage à **8 192 tokens**, approuvé par l'utilisateur, charge environ
+  **6,3 Go entièrement sur GPU**, contre 5,6 Go à 4 096 sur cette machine.
+
+Changements :
+
+- [config.py](src/jarvis/config.py) définit le contexte et la réserve des
+  instructions/outils. Le modèle et les dépendances restent inchangés.
+- [main.py](src/jarvis/main.py) limite aussi la taille avant chaque génération.
+  Le comptage UTF-8 est volontairement conservateur, pas un tokenizer exact.
+  Les anciens échanges sont retirés en blocs complets et le retrait est
+  affiché ; une clarification conserve sa demande initiale et ses réponses.
+  Une demande/résultat trop grand déclenche un message explicite. Aucun outil
+  n'est rejoué pour récupérer du contexte. Une consultation trop volumineuse
+  est lue exactement avec avertissement, sans reformulation.
+- [benchmark_models.py](src/jarvis/benchmark_models.py) et la présentation
+  isolée des consultations utilisent eux aussi le contexte explicite.
+- [test_main.py](tests/test_main.py) couvre les seuils exacts, les accents UTF-8,
+  les arguments d'outils, le retrait sans outil orphelin, les clarifications
+  protégées et les demandes/résultats surdimensionnés.
+- [test_local_models.py](tests/test_local_models.py) ajoute **30 demandes
+  successives dans le même orchestrateur** : note, Steam, volume Chrome,
+  négation, pause, répétés six fois. Routage et arguments sont contrôlés,
+  ainsi que le budget réel et le retrait effectif des anciens échanges.
+  Tous les outils sont simulés avec des résultats représentatifs, aucun
+  accès aux notes personnelles ni action Windows. La réserve système/outils
+  est également contrôlée contre le comptage réel Ollama.
+
+Vérifications exécutées :
+
+- Avant correction, les tests ciblés constatent l'absence de `num_ctx` et
+  l'envoi au modèle d'un résultat d'outil trop volumineux.
+- `uv run --offline --no-sync python -m unittest discover -s tests -v` :
+  **252 tests, 232 réussis, 20 ignorés**.
+- Avec `JARVIS_TEST_OLLAMA=1`,
+  `uv run --offline --no-sync python -m unittest discover -s tests -p test_local_models.py -v` :
+  **20 tests, 11 réussis, 9 ignorés**, en environ 158 secondes.
+  La session de 30 demandes passe également isolément ; prompt maximal
+  observé **4 019 tokens**, sans troncature nécessaire dans le contexte de 8 192.
+- Pylance : pas d'erreur diagnostiquée dans les fichiers Python vérifiés ;
+  syntaxe de l'orchestrateur validée. `git diff --check` sans erreur.
+
+Retour utilisateur du 28 octobre : discussion prolongée avec Jarvis et
+utilisation de la plupart des outils, sans bug constaté. Le nombre d'échanges
+et la liste précise des outils ne sont pas fournis ; cette validation d'usage
+ne constitue pas un test exhaustif.
+
+Limites : le routage reste probabiliste ; ces scénarios ne prouvent pas tous les historiques
+possibles. L'historique gardé est volontairement court, sans résumé automatique
+ni mémoire conversationnelle persistante. Réévaluer la réserve de 4 096 si les
+consignes, schémas ou modèle changent. Les notes/tâches SQLite restent intactes.
+Les modifications préexistantes sur le rappel d'ouverture Steam et ses tests
+sont conservées. Publication de ces changements demandée par l'utilisateur
+le 28 octobre. Les optimisations de ressources évoquées (déchargement du
+modèle à la fermeture ou après inactivité, cache KV quantifié) ne sont pas
+implémentées.
 
 ## Essais matériels rapportés par l'utilisateur
 

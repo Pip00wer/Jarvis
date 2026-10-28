@@ -286,7 +286,9 @@ class MainWakeWordTests(TestCase):
 
         def chat(**kwargs):
             snapshots.append(list(kwargs["messages"]))
-            self.assertEqual(kwargs["options"], {"num_predict": 512, "temperature": 0, "seed": 42})
+            self.assertEqual(kwargs["options"], {
+                "num_ctx": 8192, "num_predict": 512, "temperature": 0, "seed": 42,
+            })
             self.assertFalse(kwargs["think"])
             return self.response()
 
@@ -299,6 +301,69 @@ class MainWakeWordTests(TestCase):
              if isinstance(message, dict) and message.get("role") == "user"],
             ["deux", "trois"],
         )
+
+    def test_large_history_drops_whole_turn_including_tool_trace(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "quelle heure", "bonjour", "exit",
+        ]
+        snapshots = []
+
+        def chat(**kwargs):
+            snapshots.append(list(kwargs["messages"]))
+            if len(snapshots) == 1:
+                return self.time_response()
+            return self.response()
+
+        self.client.chat.side_effect = chat
+        with patch.dict(main_module.available_functions, {
+            "get_current_time": Mock(return_value="Il est midi. " * 400),
+        }) as tools:
+            self.assertEqual(main_module.main(), 0)
+            tools["get_current_time"].assert_called_once_with()
+        # Le résultat trop grand n'est pas envoyé au modèle et n'est pas rejoué.
+        self.assertEqual(len(snapshots), 2)
+        self.assertEqual(snapshots[1], [
+            {"role": "system", "content": main_module.SYSTEM_PROMPT},
+            {"role": "user", "content": "bonjour"},
+        ])
+        self.assertTrue(any(
+            "contexte" in call.args[0] for call in main_module.tts.speak.call_args_list
+        ))
+
+    def test_oversized_request_is_reported_without_model_call(self):
+        main_module.stt.audio_transcription.side_effect = ["é" * 5000, "exit"]
+        self.assertEqual(main_module.main(), 0)
+        self.client.chat.assert_not_called()
+        self.assertTrue(any(
+            "contexte" in call.args[0] for call in main_module.tts.speak.call_args_list
+        ))
+
+    def test_size_trimming_preserves_pending_question_and_reply(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "une ancienne conversation", "Ajoute une tâche : appeler Lucie.",
+            "demain", "exit",
+        ]
+        snapshots = []
+
+        def chat(**kwargs):
+            snapshots.append(list(kwargs["messages"]))
+            if len(snapshots) == 1:
+                return self.response("Une longue explication. " * 140)
+            if len(snapshots) == 2:
+                return self.response("Pour quel jour ?")
+            return self.response("D'accord.")
+
+        self.client.chat.side_effect = chat
+        self.assertEqual(main_module.main(), 0)
+        self.assertEqual(
+            [message["content"] for message in snapshots[-1]
+             if isinstance(message, dict) and message.get("role") == "user"],
+            ["Ajoute une tâche : appeler Lucie.", "demain"],
+        )
+        self.assertTrue(any(
+            getattr(message, "content", None) == "Pour quel jour ?"
+            for message in snapshots[-1]
+        ))
 
     def test_application_confirmation_is_between_resolution_and_launch_without_wake_word(self):
         events = []
@@ -422,6 +487,80 @@ class MainWakeWordTests(TestCase):
                 }) as tools:
                     self.assertEqual(main_module.main(), 0)
                     tools[name].assert_not_called()
+
+
+class HistoryBudgetTests(TestCase):
+    def test_utf8_and_tool_arguments_are_included_in_size(self):
+        import ollama
+
+        plain = main_module._history_size([{"role": "user", "content": "e"}])
+        accented = main_module._history_size([{"role": "user", "content": "é"}])
+        self.assertEqual(accented, plain + 1)
+        call = ollama.Message(role="assistant", tool_calls=[
+            ollama.Message.ToolCall(function=ollama.Message.ToolCall.Function(
+                name="add_note", arguments={"content": "é" * 100},
+            )),
+        ])
+        self.assertGreater(main_module._history_size([call]), 200)
+
+    def test_exact_budget_is_accepted_and_one_less_is_rejected_without_mutation(self):
+        messages = [
+            {"role": "system", "content": main_module.SYSTEM_PROMPT},
+            {"role": "user", "content": "Bonjour."},
+        ]
+        context = (
+            main_module.SYSTEM_TOOLS_TOKEN_BUDGET + main_module.MAX_RESPONSE_TOKENS
+            + main_module._history_size(messages[1:])
+        )
+        with patch.object(main_module, "OLLAMA_CONTEXT_TOKENS", context):
+            self.assertEqual(main_module._trim_history(messages, 1), 0)
+        original = list(messages)
+        with patch.object(main_module, "OLLAMA_CONTEXT_TOKENS", context - 1):
+            with self.assertRaises(main_module.ContextBudgetError):
+                main_module._trim_history(messages, 1)
+        self.assertEqual(messages, original)
+
+    def test_whole_tool_exchange_is_removed_with_its_user_request(self):
+        import ollama
+
+        messages = [
+            {"role": "system", "content": main_module.SYSTEM_PROMPT},
+            {"role": "user", "content": "Quelle heure ?"},
+            ollama.Message(role="assistant", tool_calls=[
+                ollama.Message.ToolCall(function=ollama.Message.ToolCall.Function(
+                    name="get_current_time", arguments={},
+                )),
+            ]),
+            {"role": "tool", "name": "get_current_time", "content": "Il est midi."},
+            {"role": "assistant", "content": "Il est midi."},
+            {"role": "user", "content": "Bonjour."},
+        ]
+        with patch.object(main_module, "MAX_HISTORY_TURNS", 1):
+            self.assertEqual(main_module._trim_history(messages, 5), 4)
+        self.assertEqual([message["role"] for message in messages], ["system", "user"])
+
+    def test_pending_question_cannot_be_removed_to_fit_reply(self):
+        messages = [
+            {"role": "system", "content": main_module.SYSTEM_PROMPT},
+            {"role": "user", "content": "Ajoute une tâche : appeler Lucie."},
+            {"role": "assistant", "content": "Pour quel jour ?"},
+            {"role": "user", "content": "demain"},
+        ]
+        original = list(messages)
+        with patch.object(main_module, "MAX_HISTORY_TURNS", 1):
+            with self.assertRaises(main_module.ContextBudgetError):
+                main_module._trim_history(messages, 1)
+        self.assertEqual(messages, original)
+
+    def test_oversized_consultation_uses_exact_results_with_warning(self):
+        client = Mock()
+        results = ["Un résultat de consultation. " * 200]
+        answer = main_module._present_consultation(client, "Lis mes notes.", results)
+        client.chat.assert_not_called()
+        self.assertEqual(
+            answer,
+            "Je n'ai pas pu reformuler la consultation. Voici les résultats exacts : " + results[0],
+        )
 
 
 class ConfirmationTests(TestCase):

@@ -61,8 +61,9 @@ Le premier démarrage peut donc prendre quelques secondes.
   un modèle GGUF sans référence à un modèle/hôte distant. Réflexion désactivée
   (`think=False`), température zéro et graine 42 pour un routage plus stable.
   Le téléchargement initial représente environ 5,2 Go. Sur la RTX 3080 de
-  10 Go testée, Ollama indique 5,6 Go chargés, entièrement sur GPU, avec un
-  contexte de 4 096 tokens ; mémoire et latence dépendent de la machine.
+  10 Go testée, Ollama indique environ 6,3 Go chargés, entièrement sur GPU,
+  avec un contexte explicitement fixé à 8 192 tokens (contre 5,6 Go à
+  4 096 tokens) ; mémoire et latence dépendent de la machine.
 - **Confidentialité :** les captures microphone restent en mémoire, sans
   écriture automatique de `voice/test.wav`. Les transcriptions et réponses
   restent affichées dans la console. Une ancienne capture créée avant cette
@@ -80,8 +81,31 @@ retournent un code de sortie non nul ; `Ctrl+C` libère le mixer et termine
 normalement. Certaines erreurs de capture/transcription ou de transport Ollama
 permettent une nouvelle tentative.
 
-L'historique est limité à 20 demandes, en conservant le message système et
-les échanges d'outils associés à chaque demande. Chaque demande autorise au
+L'historique est limité à **20 demandes au maximum et à un budget de taille**.
+Les consignes et les 16 schémas d'outils occupent déjà environ 3 600 tokens
+Qwen : le contexte implicite de 4 096 tokens laissait trop peu de place à
+l'historique et à la réponse. Jarvis demande désormais 8 192 tokens à Ollama,
+y compris pour la présentation des consultations et le comparatif de modèles.
+
+Sur ces 8 192 tokens, 4 096 sont réservés aux consignes et outils, et 512
+à la réponse. Pour les messages restants, le code compte prudemment un
+token par octet UTF-8 du JSON, avec une marge de 64 par message pour les
+balises : ce n'est pas un tokenizer exact et l'historique conservé est
+volontairement plus court que la capacité théorique.
+Avant chaque appel, les échanges les plus anciens sont retirés par blocs
+complets, avec leurs appels et résultats d'outils ; le retrait est signalé
+dans la console. Le message système et la demande en cours restent présents,
+ainsi que la question et ses réponses pendant une clarification.
+Les notes et tâches SQLite ne sont pas supprimées par ce nettoyage.
+
+Une demande ou des résultats qui ne tiennent pas seuls dans le budget
+déclenchent un avertissement explicite, sans envoi du contexte trop grand
+ni relance automatique d'une action. Une consultation trop volumineuse est
+lue telle quelle avec avertissement, sans reformulation par le modèle.
+La réserve consignes/outils est contrôlée par le test avec Qwen réel ; la
+réévaluer si ces consignes, les schémas ou le modèle changent.
+
+Chaque demande autorise au
 maximum cinq cycles de réponses demandant des outils ; le cycle suivant est
 refusé sans exécution. Chaque génération Ollama est limitée à 512 tokens et
 les requêtes ont un timeout HTTP de 60 secondes. Ce timeout ne constitue pas
@@ -510,6 +534,11 @@ microphone physique, ni les haut-parleurs, ni les vrais/faux réveils.
 Les tests de notes avec Ollama utilisent des bases temporaires et ne touchent
 pas aux notes personnelles. Ils vérifient le routage ajout/lecture/recherche
 et l'ajout depuis une transcription Whisper d'un WAV Piper réel.
+Un test supplémentaire enchaîne 30 demandes dans le même orchestrateur et
+le même historique : notes, Steam, volume de Chrome, négation et pause.
+Il vérifie les noms et arguments d'outils, le retrait effectif des anciens
+échanges et la taille réelle des prompts. Tous les outils de ce test sont
+simulés : aucune application n'est ouverte et aucun volume n'est modifié.
 Le test de capture enchaînée utilise un flux synthétique et une détection
 simulée, avec Piper, le filtre de parole et Whisper réels : il ne valide pas
 la précision du détecteur sur la voix de l'utilisateur.

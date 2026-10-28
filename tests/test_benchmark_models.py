@@ -63,6 +63,7 @@ class ModelBenchmarkTests(TestCase):
         check.assert_called_once_with("test:local")
         self.assertEqual(client.chat.call_count, 2)
         self.assertFalse(client.chat.call_args.kwargs["think"])
+        self.assertEqual(client.chat.call_args.kwargs["options"]["num_ctx"], 8192)
         self.assertIn("routage 2/2", output.getvalue())
 
     def test_errors_are_not_reported_as_a_successful_benchmark(self):
