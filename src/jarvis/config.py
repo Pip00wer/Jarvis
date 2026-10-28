@@ -18,6 +18,7 @@ WHISPER_FILES = ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")
 OLLAMA_HOST = "http://127.0.0.1:11434"
 OLLAMA_MODEL = "qwen3:8b"
 OLLAMA_CONTEXT_TOKENS = 8192
+OLLAMA_KEEP_ALIVE_SECONDS = 60
 # Prompt système et schémas : environ 3 600 tokens Qwen, marge comprise.
 SYSTEM_TOOLS_TOKEN_BUDGET = 4096
 MAX_HISTORY_TURNS = 20

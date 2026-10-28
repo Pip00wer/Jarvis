@@ -7,7 +7,8 @@ import sounddevice as sd
 
 from jarvis.config import (
     MAX_HISTORY_TURNS, MAX_RESPONSE_TOKENS, MAX_TOOL_ROUNDS,
-    OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST, OLLAMA_MODEL, PIPER_CONFIG, PIPER_MODEL,
+    OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST, OLLAMA_KEEP_ALIVE_SECONDS, OLLAMA_MODEL,
+    PIPER_CONFIG, PIPER_MODEL,
     SYSTEM_TOOLS_TOKEN_BUDGET,
     WHISPER_FILES, WHISPER_MODEL, require_files,
 )
@@ -253,6 +254,7 @@ def _present_consultation(client: ollama.Client, request: str, results: list[str
         _trim_history(messages, 1)
         response = client.chat(
             model=OLLAMA_MODEL,
+            keep_alive=OLLAMA_KEEP_ALIVE_SECONDS,
             messages=messages,
             think=False,
             options={
@@ -630,6 +632,7 @@ def _run(client: ollama.Client) -> None:
             try:
                 response = client.chat(
                     model=OLLAMA_MODEL,
+                    keep_alive=OLLAMA_KEEP_ALIVE_SECONDS,
                     messages=messages,
                     think=False,
                     options={

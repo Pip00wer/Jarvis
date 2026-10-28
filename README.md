@@ -73,6 +73,32 @@ Il n'y a **aucun secours vers le cloud**. Ce fonctionnement local n'est pas
 un pare-feu Windows : il ne bloque pas le trafic propre au service Ollama
 ou aux applications que l'utilisateur demande d'ouvrir.
 
+## Veille et mémoire du LLM
+
+Jarvis reste à l'écoute, mais ne demande pas à garder Qwen chargé en
+permanence. Chaque génération, y compris une reformulation de consultation
+et le comparatif de modèles, transmet `keep_alive=60` à Ollama :
+le modèle peut être déchargé **une minute après la dernière génération**.
+Le délai est défini par `OLLAMA_KEEP_ALIVE_SECONDS` dans
+[config.py](src/jarvis/config.py).
+
+La demande suivante recharge automatiquement le modèle. Cette première
+réponse peut donc être plus lente ; les échanges rapprochés réutilisent
+le modèle chargé. L'historique reste dans Jarvis, avec ses limites habituelles,
+et les notes/tâches SQLite ne sont pas affectées. Aucun préchargement du LLM
+n'est demandé au démarrage : les contrôles de présence restent effectués.
+
+Le déchargement est géré par Ollama, même pendant l'attente du mot d'activation
+ou après fermeture de Jarvis. Ce n'est pas un arrêt du service ni une
+suppression du modèle sur disque. Whisper, Piper et OpenWakeWord restent
+chargés : cette évolution vise la mémoire du LLM, pas toute la RAM de Jarvis.
+Une requête en cours ne sera pas interrompue au bout de 60 secondes.
+
+La politique porte sur le modèle partagé dans Ollama, pas sur une session
+privée de Jarvis. Une autre application utilisant le même modèle peut le
+maintenir chargé ou modifier sa durée de résidence. Jarvis ne force donc
+pas son déchargement à la fermeture.
+
 ## Fiabilité et limites
 
 Une erreur TTS arrête proprement Jarvis, avec la réponse non prononcée affichée,
@@ -539,6 +565,11 @@ le même historique : notes, Steam, volume de Chrome, négation et pause.
 Il vérifie les noms et arguments d'outils, le retrait effectif des anciens
 échanges et la taille réelle des prompts. Tous les outils de ce test sont
 simulés : aucune application n'est ouverte et aucun volume n'est modifié.
+Un test d'expiration attend également le déchargement réel dans Ollama
+après une minute de veille (marge d'attente jusqu'à 90 secondes), puis
+vérifie la reprise avec l'historique et l'appel d'outil conservés.
+Ne pas utiliser simultanément le même modèle dans une autre application
+pendant ce test, car son utilisation peut empêcher l'expiration attendue.
 Le test de capture enchaînée utilise un flux synthétique et une détection
 simulée, avec Piper, le filtre de parole et Whisper réels : il ne valide pas
 la précision du détecteur sur la voix de l'utilisateur.

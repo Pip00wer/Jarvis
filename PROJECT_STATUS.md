@@ -33,6 +33,8 @@ contexte Ollama explicite de 8 192 tokens et historique borné en taille,
 session de 30 demandes avec Qwen réel validée sans actions Windows réelles ;
 discussion prolongée et utilisation de la plupart des outils sans bug
 rapportées par l'utilisateur le 28 octobre ;
+déchargement du LLM après une minute d'inactivité et reprise avec historique
+validés avec Ollama réel ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -1286,6 +1288,61 @@ sont conservées. Publication de ces changements demandée par l'utilisateur
 le 28 octobre. Les optimisations de ressources évoquées (déchargement du
 modèle à la fermeture ou après inactivité, cache KV quantifié) ne sont pas
 implémentées.
+
+## LLM à la demande et veille continue — 28 octobre 2026
+
+Objectif : laisser Jarvis disponible en continu sans réserver en permanence
+la mémoire GPU de Qwen. L'utilisateur retient un délai d'inactivité d'une minute.
+Le fonctionnement reste local, sans changement de modèle, de dépendances
+ni de version Python. Branche de travail : `feat/idle-llm-unloading`.
+
+- [config.py](src/jarvis/config.py) définit `OLLAMA_KEEP_ALIVE_SECONDS = 60`.
+- [main.py](src/jarvis/main.py) applique ce délai aux générations de
+  conversation, aux cycles d'outils et aux présentations de consultations.
+  [benchmark_models.py](src/jarvis/benchmark_models.py) utilise la même politique.
+- Ollama gère lui-même l'expiration pendant l'écoute bloquante ou après la
+  fermeture de Jarvis. Pas de thread, de minuterie locale ni de déchargement
+  forcé susceptible d'interrompre une autre application.
+- Au prochain appel, Ollama recharge le modèle ; l'historique conservé par
+  Jarvis est renvoyé normalement. Le démarrage vérifie les métadonnées sans
+  demander de préchargement du LLM.
+- Whisper, Piper et le mot d'activation restent chargés. Première réponse
+  après expiration potentiellement plus lente ; délai réel de rechargement
+  variable selon la machine. Les notes et tâches restent intactes.
+
+Vérifications exécutées :
+
+- `uv run --offline --no-sync python -m unittest discover -s tests -p test_main.py -v` :
+  **88 tests réussis**, incluant la politique de résidence pour la conversation
+  et les consultations isolées.
+- `uv run --offline --no-sync python -m unittest discover -s tests -p test_benchmark_models.py -v` :
+  **6 tests réussis**, dont le passage du délai au comparatif.
+- Avec `JARVIS_TEST_OLLAMA=1`,
+  `uv run --offline --no-sync python -m unittest discover -s tests -p test_local_models.py -k unloads_while_listening -v` :
+  **1 test réussi**, en environ 79 secondes. Déchargement observé dans
+  `/api/ps` après **60,1 secondes**, reprise avec deux demandes « Ouvre Steam »,
+  conservation du premier échange et nouvel appel correct après rechargement.
+  Microphone, TTS et outils simulés, aucune application réellement lancée.
+- Avec `JARVIS_TEST_OLLAMA=1`,
+  `uv run --offline --no-sync python -m unittest discover -s tests -p test_local_models.py -k long_session -v` :
+  **1 test réussi**, 30 demandes successives avec Qwen réel et outils simulés,
+  prompt maximal observé de 4 019 tokens.
+- Syntaxe de l'orchestrateur validée par Pylance ; aucun diagnostic d'erreur
+  dans le fichier de tests d'intégration vérifié (deux indications préexistantes
+  de variables non utilisées). `git diff --check` sans erreur.
+
+Retour matériel du 28 octobre : l'utilisateur observe des pics d'activité
+GPU à chaque utilisation et confirme le déchargement côté mémoire après
+une minute. Aucun volume de mémoire libérée ni délai de reprise n'est mesuré
+dans ce retour ; il ne distingue pas explicitement RAM système et VRAM.
+Cette observation confirme le comportement attendu sur sa machine.
+Aucun test automatique réexécuté pour cet ajout documentaire.
+
+Limites : délai d'expiration partagé pour un même modèle Ollama ; une autre
+application peut prolonger sa résidence. Le test d'expiration suppose l'absence
+d'utilisation concurrente de ce modèle. Réactivité de la première réponse
+après déchargement encore à apprécier à l'usage. Pas de libération des
+modèles vocaux à cette étape. Aucun commit ni push pour cette évolution.
 
 ## Essais matériels rapportés par l'utilisateur
 
