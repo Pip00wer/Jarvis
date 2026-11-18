@@ -148,6 +148,7 @@ def record_command() -> NDArray[np.float32]:
                     raise WakeWordError(f"Erreur de détection : {error}") from error
                 if detected:
                     frames.extend(pre_buffer)
+                    stt.preload()
                     print("Wake word détecté, poursuivez votre demande.")
                 continue
 

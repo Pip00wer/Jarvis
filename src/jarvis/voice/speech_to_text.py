@@ -1,10 +1,15 @@
 from collections import deque
+import gc
+import threading
+import time
 
 import numpy as np
 from numpy.typing import NDArray
 import sounddevice as sd
 from . import voice_activity as va
-from jarvis.config import WHISPER_FILES, WHISPER_MODEL, require_files
+from jarvis.config import (
+    WHISPER_FILES, WHISPER_IDLE_SECONDS, WHISPER_MODEL, require_files,
+)
 
 
 RATE = 16000
@@ -28,6 +33,9 @@ MAX_RECORDING_DURATION = 20.0
 MAX_RECORDING_FRAMES = int(MAX_RECORDING_DURATION / 0.02)
 
 model = None
+_lock = threading.RLock()
+_unload_timer: threading.Timer | None = None
+_last_used = 0.0
 
 
 class AudioCaptureError(RuntimeError):
@@ -37,19 +45,64 @@ class AudioCaptureError(RuntimeError):
 def _get_model():
     global model
 
-    if model is None:
-        from faster_whisper import WhisperModel
+    with _lock:
+        if model is None:
+            from faster_whisper import WhisperModel
 
-        require_files(WHISPER_MODEL / name for name in WHISPER_FILES)
-        model = WhisperModel(
-            str(WHISPER_MODEL),
-            device="cpu",
-            compute_type="int8",
-            local_files_only=True,
-        )
-        print("Modèle chargé")
+            require_files(WHISPER_MODEL / name for name in WHISPER_FILES)
+            model = WhisperModel(
+                str(WHISPER_MODEL),
+                device="cpu",
+                compute_type="int8",
+                local_files_only=True,
+            )
+            print("Modèle chargé")
 
-    return model
+        _schedule_unload()
+        return model
+
+
+def _schedule_unload() -> None:
+    global _unload_timer, _last_used
+
+    _last_used = time.monotonic()
+    if _unload_timer is not None:
+        _unload_timer.cancel()
+    _unload_timer = threading.Timer(WHISPER_IDLE_SECONDS, _unload_if_idle)
+    _unload_timer.daemon = True
+    _unload_timer.start()
+
+
+def _unload_if_idle() -> None:
+    # Un timer déjà déclenché ne peut pas être annulé : on revérifie sous verrou.
+    with _lock:
+        if time.monotonic() - _last_used >= WHISPER_IDLE_SECONDS:
+            unload()
+
+
+def unload() -> None:
+    """Libère Whisper ; le verrou évite de le retirer pendant une transcription."""
+    global model, _unload_timer
+
+    with _lock:
+        if _unload_timer is not None:
+            _unload_timer.cancel()
+            _unload_timer = None
+        if model is not None:
+            model = None
+            gc.collect()
+            print("Modèle Whisper déchargé (inactivité)")
+
+
+def preload() -> None:
+    """Recharge Whisper en arrière-plan ; une erreur réapparaîtra à la transcription."""
+    def load() -> None:
+        try:
+            _get_model()
+        except (OSError, RuntimeError, ValueError, ImportError):
+            pass
+
+    threading.Thread(target=load, daemon=True).start()
 
 
 def record_audio() -> NDArray[np.float32] | None:
@@ -170,17 +223,21 @@ def record_audio() -> NDArray[np.float32] | None:
 
 
 def audio_transcription(audio: NDArray[np.float32]) -> str:
-    segments = _get_model().transcribe(
-        audio,
-        beam_size=5,
-        language="fr"
-    )[0]
+    with _lock:
+        segments = _get_model().transcribe(
+            audio,
+            beam_size=5,
+            language="fr"
+        )[0]
 
-    text = ""
+        text = ""
 
-    for segment in segments:
+        for segment in segments:
 
-        text += segment.text
+            text += segment.text
+
+        # Le délai d'inactivité repart de la fin de la transcription.
+        _schedule_unload()
 
     return text.strip()
 
