@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -112,3 +113,55 @@ class SpeechToTextTests(TestCase):
         with patch.object(stt, "_get_model", return_value=model):
             self.assertEqual(stt.audio_transcription(audio), "Bonjour Jarvis")
         model.transcribe.assert_called_once_with(audio, beam_size=5, language="fr")
+
+    def tearDown(self):
+        if stt._unload_timer is not None:
+            stt._unload_timer.cancel()
+            stt._unload_timer = None
+
+    def test_unload_releases_model_and_next_call_reloads_it(self):
+        with (
+            patch.object(stt, "model", Mock()),
+            patch.object(stt, "require_files"),
+            patch("faster_whisper.WhisperModel") as loader,
+        ):
+            stt.unload()
+            self.assertIsNone(stt.model)
+            self.assertIs(stt._get_model(), loader.return_value)
+            loader.assert_called_once()
+
+    def test_idle_check_keeps_model_used_recently(self):
+        model = Mock()
+        with patch.object(stt, "model", model):
+            stt._schedule_unload()
+            stt._unload_if_idle()
+            self.assertIs(stt.model, model)
+            with patch.object(stt, "_last_used", stt._last_used - stt.WHISPER_IDLE_SECONDS):
+                stt._unload_if_idle()
+            self.assertIsNone(stt.model)
+
+    def test_unload_waits_for_running_transcription(self):
+        started, finish = threading.Event(), threading.Event()
+        model = Mock()
+
+        def slow_segments():
+            started.set()
+            finish.wait(2)
+            yield SimpleNamespace(text="ok")
+
+        model.transcribe.return_value = (slow_segments(), None)
+        with patch.object(stt, "model", model):
+            worker = threading.Thread(
+                target=lambda: stt.audio_transcription(np.zeros(1, dtype=np.float32))
+            )
+            worker.start()
+            started.wait(2)
+            unloader = threading.Thread(target=stt.unload)
+            unloader.start()
+            unloader.join(0.2)
+            self.assertTrue(unloader.is_alive())
+            self.assertIs(stt.model, model)
+            finish.set()
+            worker.join(2)
+            unloader.join(2)
+            self.assertIsNone(stt.model)

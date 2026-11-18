@@ -1344,6 +1344,32 @@ d'utilisation concurrente de ce modèle. Réactivité de la première réponse
 après déchargement encore à apprécier à l'usage. Pas de libération des
 modèles vocaux à cette étape. Aucun commit ni push pour cette évolution.
 
+## Déchargement de Whisper après inactivité — 18 novembre 2026
+
+Objectif : libérer la RAM de Whisper `small` quand Jarvis reste en veille.
+Piper et openWakeWord restent chargés (écoute continue, gain jugé faible).
+
+- [config.py](src/jarvis/config.py) : `WHISPER_IDLE_SECONDS = 60`.
+- [speech_to_text.py](src/jarvis/voice/speech_to_text.py) : verrou, minuterie
+  `threading.Timer` daemon réarmée à chaque chargement/transcription,
+  `unload()`, `preload()`. La minuterie revérifie l'inactivité sous verrou
+  (un timer déjà déclenché ne s'annule pas) ; aucun déchargement pendant
+  une transcription.
+- [wake_word.py](src/jarvis/voice/wake_word.py) : `stt.preload()` dès la
+  détection du mot d'activation, pour masquer le rechargement.
+
+Vérifications (Linux, Python 3.14.10, dépendances installées à la main dans
+`.venv` : le `uv sync` complet échoue sur pywin32) :
+`PYTHONPATH=src uv run --no-sync python -m unittest discover -s tests -p <fichier>`
+→ `test_speech_to_text` **10 tests**, `test_wake_word` **15**,
+`test_continuous_capture` **8**, tous réussis (3 nouveaux tests : déchargement
+et rechargement, inactivité récente, attente d'une transcription en cours).
+
+Limites : **aucun essai avec le vrai modèle ni sous Windows** ; RAM libérée et
+latence de rechargement non mesurées (Python peut ne pas rendre toute la
+mémoire à l'OS). Le chargement au réveil s'exécute en parallèle de la capture
+et consomme du CPU pendant la demande. Aucun commit ni push.
+
 ## Essais matériels rapportés par l'utilisateur
 
 Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :
