@@ -13,7 +13,7 @@ Le dépôt est un assistant vocal Python destiné à Windows. Le statut détaill
 
 ## Règles de travail
 
-- Répondre en français et expliquer brièvement les décisions structurantes.
+- Répondre en français, expliquer brièvement les décisions structurantes et accompagner le propriétaire dans son apprentissage sans surcharger les explications.
 - Utiliser les versions et commandes réellement définies par `pyproject.toml`, `.python-version`, `uv.lock` et le README. Ne pas supposer que des instructions historiques sont encore exactes.
 - Préserver la structure sous `src/jarvis/` et les responsabilités séparées.
 - Faire des changements ciblés, cohérents avec le code existant. Éviter les réécritures et dépendances sans besoin démontré.
