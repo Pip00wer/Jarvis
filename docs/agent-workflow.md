@@ -1,0 +1,44 @@
+# Workflow d'agents — Jarvis
+
+## Configuration commune
+
+Le dépôt utilise un seul contrat d'instructions, à la racine dans `AGENTS.md`. Codex et Google Antigravity savent lire ce fichier dans un workspace. Le contenu commun décrit le projet, ses limites, la méthode de travail et les preuves attendues ; il ne contient pas de réglages propres à une interface.
+
+- **Codex** : ouvrir le dépôt local comme projet dans Codex. Le fichier racine `AGENTS.md` fournit le contexte persistant. Pour travailler sur GitHub, utiliser un checkout local authentifié et vérifier la branche avant de commencer.
+- **Google Antigravity** : ouvrir le même dépôt comme workspace local. Antigravity prend également en charge les règles de dépôt dans `AGENTS.md`. Les workflows propres à Antigravity peuvent être ajoutés sous `.agents/workflows/` si une routine réutilisable devient nécessaire.
+- **GitHub Copilot** : le fichier historique `.github/copilot-instructions.md` renvoie vers `AGENTS.md`, afin de ne pas maintenir un second jeu de règles obsolète.
+
+## Une tâche, un espace de travail
+
+Ne pas laisser Codex et Antigravity modifier simultanément le même checkout. Cela évite les collisions de fichiers, les index Git incohérents et les validations faites sur un état qui change sous les pieds de l'agent.
+
+Pour passer la main :
+
+1. Demander à l'agent actif de terminer ou de s'arrêter à un point propre.
+2. Examiner `git status` et le diff ; conserver les modifications non commitées.
+3. Ouvrir le même checkout dans l'autre outil, ou lui fournir une branche/worktree distincte.
+4. Dire explicitement à l'agent suivant quelle tâche est faite, ce qui reste, les vérifications effectuées et les fichiers modifiés.
+5. Ne jamais laisser le second agent écraser ou réinitialiser les modifications du premier.
+
+Pour du travail en parallèle, attribuer une branche ou un worktree séparé à chaque agent, puis intégrer les changements après revue. Ne pas demander aux deux agents de modifier les mêmes fichiers.
+
+## Flux recommandé
+
+1. **Cadrer** : décrire le comportement attendu et les critères d'acceptation dans la demande. Demander à l'agent d'inspecter le code avant de proposer une conception.
+2. **Implémenter** : travailler par changement vertical limité, préserver les interfaces existantes et isoler les effets matériels/réseau dans les tests.
+3. **Vérifier** : exécuter les tests pertinents disponibles dans l'environnement. Les tests synthétiques ne prouvent pas le fonctionnement au microphone ou sous Windows.
+4. **Documenter** : mettre à jour `PROJECT_STATUS.md` pour toute tâche importante ; ajuster le README si l'utilisation publique change.
+5. **Relire** : demander un résumé du diff, des risques et des vérifications. Un second agent peut faire une revue indépendante sur une branche stable.
+6. **Intégrer** : l'utilisateur choisit le moment du commit, du push ou de la fusion. L'agent ne publie pas de changements sans instruction explicite.
+
+## État connu au 23 novembre 2026
+
+- Dépôt : `Pip00wer/Jarvis`, branche principale `main`.
+- Dernier changement fusionné identifié : PR #15, déchargement de Whisper après 60 secondes d'inactivité, le 18 novembre 2026.
+- `README.md` décrit Piper ; le fichier historique des consignes Copilot mentionnait encore Edge TTS et ne doit pas servir de description de la stack.
+- `PROJECT_STATUS.md` contient un historique détaillé jusqu'au 18 novembre, mais son en-tête annonce encore une vérification au 28 octobre. Vérifier les entrées et le code avant de reprendre une prochaine étape.
+- Les validations rapportées dans ce document ont été réalisées dans différents environnements. Ne pas les attribuer à la session courante ni les relancer implicitement.
+
+## Première demande utile à un agent
+
+« Lis `AGENTS.md`, `docs/agent-workflow.md`, `README.md` et `PROJECT_STATUS.md`. Vérifie la branche et l'état de travail, puis compare l'état documenté aux derniers changements réels. Propose une prochaine tâche utile et limitée avec ses critères d'acceptation. Ne modifie rien avant d'avoir présenté ce diagnostic. »
