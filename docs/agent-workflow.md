@@ -6,7 +6,6 @@ Le dépôt utilise un seul contrat d'instructions, à la racine dans `AGENTS.md`
 
 - **Codex** : ouvrir le dépôt local comme projet dans Codex. Le fichier racine `AGENTS.md` fournit le contexte persistant. Pour travailler sur GitHub, utiliser un checkout local authentifié et vérifier la branche avant de commencer.
 - **Google Antigravity** : ouvrir le même dépôt comme workspace local. Antigravity prend également en charge les règles de dépôt dans `AGENTS.md`. Les workflows propres à Antigravity peuvent être ajoutés sous `.agents/workflows/` si une routine réutilisable devient nécessaire.
-- **GitHub Copilot** : le fichier historique `.github/copilot-instructions.md` renvoie vers `AGENTS.md`, afin de ne pas maintenir un second jeu de règles obsolète.
 
 ## Une tâche, un espace de travail
 
@@ -35,7 +34,7 @@ Pour du travail en parallèle, attribuer une branche ou un worktree séparé à 
 
 - Dépôt : `Pip00wer/Jarvis`, branche principale `main`.
 - Dernier changement fusionné identifié : PR #15, déchargement de Whisper après 60 secondes d'inactivité, le 18 novembre 2026.
-- `README.md` décrit Piper ; le fichier historique des consignes Copilot mentionnait encore Edge TTS et ne doit pas servir de description de la stack.
+- `README.md` et le code actuel décrivent Piper ; d'anciennes instructions Copilot mentionnaient Edge TTS et ont été supprimées.
 - `PROJECT_STATUS.md` contient un historique détaillé jusqu'au 18 novembre, mais son en-tête annonce encore une vérification au 28 octobre. Vérifier les entrées et le code avant de reprendre une prochaine étape.
 - Les validations rapportées dans ce document ont été réalisées dans différents environnements. Ne pas les attribuer à la session courante ni les relancer implicitement.
 
