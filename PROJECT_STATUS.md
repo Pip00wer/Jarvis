@@ -1,6 +1,16 @@
 # État du projet Jarvis
 
-Dernière vérification : **28 octobre 2026**.
+Revue documentaire des consignes d’agents : **23 novembre 2026**.  
+Dernières validations applicatives consignées : **18 novembre 2026** ; aucun test applicatif n’a été relancé pour cette revue documentaire.
+
+
+## Configuration des agents de code — 23 novembre 2026
+
+- Les consignes partagées par Codex et Google Antigravity sont centralisées dans [`AGENTS.md`](AGENTS.md).
+- [`docs/agent-workflow.md`](docs/agent-workflow.md) décrit l'ouverture du dépôt dans les deux outils, le passage de relais et l'usage d'un checkout ou d'un worktree distinct par agent.
+- Le dossier `.github/` et son profil Copilot personnalisé ont été supprimés : ils ne contenaient que des instructions Copilot, dont la description de stack mentionnait encore Edge TTS. Le README et le code actuels utilisent Piper.
+- La revue de l'historique GitHub a identifié la PR #15, fusionnée le 18 novembre, comme dernier changement fusionné connu au moment de cette mise à jour.
+- Aucun test applicatif n'a été exécuté pour ces changements documentaires. Les vérifications antérieures restent des preuves rapportées dans les sections datées correspondantes.
 
 ## Règles de suivi
 

@@ -1,0 +1,35 @@
+# Jarvis — consignes pour les agents de code
+
+## Démarrage obligatoire
+
+Avant toute modification :
+
+1. Lire `README.md` et `PROJECT_STATUS.md`.
+2. Lire `docs/agent-workflow.md` pour les règles de collaboration Codex / Antigravity.
+3. Vérifier l'état Git, la branche active et les changements déjà présents. Les préserver.
+4. Lire le code concerné et vérifier que la documentation correspond encore à l'implémentation.
+
+Le dépôt est un assistant vocal Python destiné à Windows. Le statut détaillé est historique et peut contenir des entrées datées : confronter toute affirmation utile au code et aux changements récents. Au 23 novembre 2026, le dernier changement fusionné identifié est la PR #15 du 18 novembre 2026. L'en-tête de `PROJECT_STATUS.md` peut être plus ancien que ses dernières sections.
+
+## Règles de travail
+
+- Répondre en français, expliquer brièvement les décisions structurantes et accompagner le propriétaire dans son apprentissage sans surcharger les explications.
+- Utiliser les versions et commandes réellement définies par `pyproject.toml`, `.python-version`, `uv.lock` et le README. Ne pas supposer que des instructions historiques sont encore exactes.
+- Préserver la structure sous `src/jarvis/` et les responsabilités séparées.
+- Faire des changements ciblés, cohérents avec le code existant. Éviter les réécritures et dépendances sans besoin démontré.
+- Maintenir le support Windows. L'environnement courant de l'agent peut être Linux ou macOS ; signaler clairement ce qui ne peut pas y être validé.
+- Ne jamais présenter une recommandation comme une fonctionnalité réalisée.
+- Distinguer tests unitaires, intégrations avec modèles/services réels et validations au microphone ou sur Windows. Ne déclarer que les vérifications réellement exécutées.
+- Ne pas lancer d'action Windows réelle, d'application ou de commande vocale pendant les tests ; simuler les effets de bord.
+- Ne pas afficher ni inscrire de secrets, jetons ou données personnelles dans les changements.
+- Ne pas supprimer des données, modifier l'environnement utilisateur, publier, fusionner, créer un tag, faire un commit ou pousser des modifications sans demande explicite.
+- Préserver tous les changements préexistants, même s'ils ne concernent pas la tâche.
+
+## Validation et clôture
+
+- Consulter `pyproject.toml` et le README pour choisir les commandes adaptées.
+- Après une modification de code, exécuter les vérifications pertinentes si l'environnement le permet. Si elles ne sont pas exécutées, donner la raison sans suggérer qu'elles ont réussi.
+- Pour une modification documentaire seule, ne pas prétendre qu'une validation applicative a été faite.
+- Mettre à jour `PROJECT_STATUS.md` à la fin d'une tâche qui modifie le comportement, les preuves de validation, une limite ou une prochaine étape. Garder les observations utilisateur distinctes des tests automatiques.
+- Dans le compte rendu, indiquer les fichiers touchés, le résultat, les vérifications réellement exécutées et les limites restantes.
+- Avant de finir, examiner le diff complet et vérifier qu'il ne contient que le travail demandé.
