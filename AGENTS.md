@@ -17,7 +17,7 @@ Le dépôt est un assistant vocal Python destiné à Windows. Le statut détaill
 - Utiliser les versions et commandes réellement définies par `pyproject.toml`, `.python-version`, `uv.lock` et le README. Ne pas supposer que des instructions historiques sont encore exactes.
 - Préserver la structure sous `src/jarvis/` et les responsabilités séparées.
 - Faire des changements ciblés, cohérents avec le code existant. Éviter les réécritures et dépendances sans besoin démontré.
-- Maintenir le support Windows. L'environnement courant de l'agent peut être Linux ou macOS ; signaler clairement ce qui ne peut pas y être validé.
+- Le développement principal s'effectue sur Windows. Distinguer systématiquement les tests automatiques (uv run pytest avec mocks) des validations matérielles réelles (microphone, sortie audio Piper, commandes système Windows) qui nécessitent une exécution manuelle supervisée.
 - Ne jamais présenter une recommandation comme une fonctionnalité réalisée.
 - Distinguer tests unitaires, intégrations avec modèles/services réels et validations au microphone ou sur Windows. Ne déclarer que les vérifications réellement exécutées.
 - Ne pas lancer d'action Windows réelle, d'application ou de commande vocale pendant les tests ; simuler les effets de bord.
