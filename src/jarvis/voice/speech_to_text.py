@@ -96,6 +96,14 @@ def unload() -> None:
 
 def preload() -> None:
     """Recharge Whisper en arrière-plan ; une erreur réapparaîtra à la transcription."""
+    if _lock.acquire(blocking=False):
+        try:
+            if model is not None:
+                _schedule_unload()
+                return
+        finally:
+            _lock.release()
+
     def load() -> None:
         try:
             _get_model()

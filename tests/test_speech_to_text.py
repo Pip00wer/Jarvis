@@ -165,3 +165,23 @@ class SpeechToTextTests(TestCase):
             worker.join(2)
             unloader.join(2)
             self.assertIsNone(stt.model)
+
+    def test_preload_skips_thread_when_model_already_loaded(self):
+        with (
+            patch.object(stt, "model", Mock()),
+            patch.object(stt.threading, "Timer") as timer_cls,
+            patch.object(stt.threading, "Thread") as thread_cls,
+        ):
+            stt.preload()
+            thread_cls.assert_not_called()
+            timer_cls.assert_called_once()
+
+    def test_preload_starts_daemon_thread_when_model_unloaded(self):
+        loaded = threading.Event()
+        with (
+            patch.object(stt, "model", None),
+            patch.object(stt, "_get_model", side_effect=loaded.set) as get_model,
+        ):
+            stt.preload()
+            self.assertTrue(loaded.wait(2))
+            get_model.assert_called_once()

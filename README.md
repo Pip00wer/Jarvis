@@ -73,31 +73,33 @@ Il n'y a **aucun secours vers le cloud**. Ce fonctionnement local n'est pas
 un pare-feu Windows : il ne bloque pas le trafic propre au service Ollama
 ou aux applications que l'utilisateur demande d'ouvrir.
 
-## Veille et mémoire du LLM
+## Veille et mémoire (LLM et Whisper)
 
-Jarvis reste à l'écoute, mais ne demande pas à garder Qwen chargé en
-permanence. Chaque génération, y compris une reformulation de consultation
-et le comparatif de modèles, transmet `keep_alive=60` à Ollama :
-le modèle peut être déchargé **une minute après la dernière génération**.
-Le délai est défini par `OLLAMA_KEEP_ALIVE_SECONDS` dans
-[config.py](src/jarvis/config.py).
+Jarvis reste à l'écoute, mais ne garde ni Qwen ni Whisper chargés en
+permanence :
 
-La demande suivante recharge automatiquement le modèle. Cette première
-réponse peut donc être plus lente ; les échanges rapprochés réutilisent
-le modèle chargé. L'historique reste dans Jarvis, avec ses limites habituelles,
-et les notes/tâches SQLite ne sont pas affectées. Aucun préchargement du LLM
-n'est demandé au démarrage : les contrôles de présence restent effectués.
+- **LLM (Ollama) :** chaque génération, y compris une reformulation de
+  consultation et le comparatif de modèles, transmet `keep_alive=60` à Ollama :
+  le modèle peut être déchargé **une minute après la dernière génération**.
+  Le délai est défini par `OLLAMA_KEEP_ALIVE_SECONDS` dans
+  [config.py](src/jarvis/config.py). La demande suivante recharge
+  automatiquement le modèle (première réponse parfois plus lente). Le
+  déchargement est géré par Ollama, même en attente du mot d'activation ou
+  après fermeture ; Jarvis ne force pas son déchargement à la fermeture car
+  une autre application peut partager le même modèle.
+- **STT (Whisper) :** après **une minute d'inactivité** (`WHISPER_IDLE_SECONDS`
+  dans [config.py](src/jarvis/config.py)), Whisper `small` est déchargé en
+  arrière-plan (jamais pendant une transcription). Dès la détection du mot
+  d'activation, un rechargement anticipé (`preload`) démarre en arrière-plan
+  pendant la capture de la demande, et le timer d'inactivité est annulé à
+  l'arrêt de Jarvis.
 
-Le déchargement est géré par Ollama, même pendant l'attente du mot d'activation
-ou après fermeture de Jarvis. Ce n'est pas un arrêt du service ni une
-suppression du modèle sur disque. Whisper, Piper et OpenWakeWord restent
-chargés : cette évolution vise la mémoire du LLM, pas toute la RAM de Jarvis.
-Une requête en cours ne sera pas interrompue au bout de 60 secondes.
-
-La politique porte sur le modèle partagé dans Ollama, pas sur une session
-privée de Jarvis. Une autre application utilisant le même modèle peut le
-maintenir chargé ou modifier sa durée de résidence. Jarvis ne force donc
-pas son déchargement à la fermeture.
+L'historique reste dans Jarvis, avec ses limites habituelles, et les
+notes/tâches SQLite ne sont pas affectées. Aucun préchargement du LLM n'est
+demandé au démarrage : les contrôles de présence restent effectués.
+Piper et OpenWakeWord restent chargés pour assurer l'écoute continue et la
+réponse vocale immédiate. Une requête en cours n'est jamais interrompue au
+bout de 60 secondes.
 
 ## Fiabilité et limites
 
@@ -145,8 +147,9 @@ Il ne relance pas automatiquement cette action.
 
 Le code autorise uniquement `get_current_time`, `open_application`, `add_note`,
 `get_recent_notes`, `search_notes`, `delete_note`, `add_task`, `get_today_tasks`,
-`get_tasks`, `get_tasks_for_date`, `delete_task`, `control_volume` et
-`control_app_volume` et `control_playback`, avec leurs arguments attendus.
+`get_tasks`, `get_tasks_for_date`, `delete_task`, `complete_task`,
+`get_completed_tasks`, `control_volume`, `control_app_volume` et
+`control_playback`, avec leurs arguments attendus.
 Les outils inconnus, les arguments supplémentaires
 ou les types invalides sont refusés avant toute exécution. Le modèle ne peut
 pas fournir un argument `confirmed` pour contourner l'autorisation.
@@ -529,7 +532,7 @@ disque. Le filtre de parole reste inchangé ; une voix très faible peut encore
 
 ## Vérifications
 
-Tests unitaires, sans service ni matériel requis (les sept tests d'intégration
+Tests unitaires, sans service ni matériel requis (les tests d'intégration
 restent ignorés par défaut) :
 
 ```powershell

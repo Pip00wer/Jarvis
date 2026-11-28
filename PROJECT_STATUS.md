@@ -1,7 +1,6 @@
 # État du projet Jarvis
 
-Revue documentaire des consignes d’agents : **23 novembre 2026**.  
-Dernières validations applicatives consignées : **18 novembre 2026** ; aucun test applicatif n’a été relancé pour cette revue documentaire.
+Dernière mise à jour et validations Windows consignées : **28 novembre 2026**.
 
 
 ## Configuration des agents de code — 23 novembre 2026
@@ -101,9 +100,10 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Un échec TTS stoppe l'interaction au lieu de continuer silencieusement.
   Les erreurs fatales renvoient le code 1 ; `Ctrl+C` termine avec nettoyage.
   Le client HTTP Ollama et le mixer sont fermés en sortie.
-- Quatorze outils exposés au modèle : ouverture d'application, heure courante,
+- Seize outils exposés au modèle : ouverture d'application, heure courante,
   ajout/lecture/recherche/suppression d'une note, ajout d'une tâche,
-  programme du jour, consultation par date, liste des tâches et suppression d'une tâche.
+  programme du jour, consultation par date, liste des tâches, achèvement,
+  historique des tâches terminées et suppression d'une tâche.
   S'y ajoutent le contrôle du volume général, du volume par application
   et les commandes de lecture Windows.
   Une liste d'autorisation indépendante du modèle contrôle les noms, les
@@ -1379,6 +1379,40 @@ Limites : **aucun essai avec le vrai modèle ni sous Windows** ; RAM libérée e
 latence de rechargement non mesurées (Python peut ne pas rendre toute la
 mémoire à l'OS). Le chargement au réveil s'exécute en parallèle de la capture
 et consomme du CPU pendant la demande. Aucun commit ni push.
+
+### Validation et durcissement Windows — 28 novembre 2026
+
+- [main.py](src/jarvis/main.py) : `stt.unload()` appelé dans `finally` de
+  `main()` (après `tts.close()` en `try/finally` imbriqué) pour garantir la
+  fermeture du mixer puis l'annulation du timer d'inactivité Whisper à l'arrêt.
+- [speech_to_text.py](src/jarvis/voice/speech_to_text.py) : `preload()` tente
+  un verrou non bloquant (`acquire(blocking=False)`) et réarme le timer sans
+  lancer de thread inutile si le modèle est déjà chargé.
+- Tests ajoutés/mis à jour : [test_main.py](tests/test_main.py) (annulation du
+  timer à la sortie), [test_speech_to_text.py](tests/test_speech_to_text.py)
+  (`preload()` avec et sans modèle chargé), [test_continuous_capture.py](tests/test_continuous_capture.py)
+  (mock et vérification de `stt.preload()` au déclenchement),
+  [test_local_models.py](tests/test_local_models.py) (`test_whisper_unloads_and_reloads_locally_without_network`).
+- Documentation alignée : [README.md](README.md) (veille mémoire LLM + Whisper
+  60 s, liste des 16 outils), [AGENTS.md](AGENTS.md) et `.agents/` (remplacement
+  des mentions `pytest` par `unittest`).
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+  **260 tests découverts, 238 réussis, 22 intégrations ignorées** en 3,862 s.
+- `uv run --offline --no-sync python -m compileall -q src tests` : réussi.
+- `JARVIS_TEST_LOCAL_MODELS=1` sur [test_local_models.py](tests/test_local_models.py)
+  (14 tests Ollama ignorés) : **6/8 tests réussis**, dont
+  `test_whisper_unloads_and_reloads_locally_without_network` (déchargement puis
+  rechargement hors réseau et transcription en 2,65 s). Les 2 anomalies
+  observées sont hors régression : instabilité STT déjà connue sur audio Piper
+  synthétique (`pause=1.5` : « Prends une note » transcrit « Prends une hâte »,
+  `pause=0` réussi) et `GetShellWindow()` indisponible (`0`) dans un terminal
+  non interactif pour `test_native_media_commands_target_only_a_private_test_window`.
+
+Limites restantes : validation manuelle au microphone après 60 s de veille et
+observation de la RAM réellement rendue à Windows à effectuer par l'utilisateur.
+Aucun commit ni push.
 
 ## Essais matériels rapportés par l'utilisateur
 

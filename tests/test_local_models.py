@@ -161,6 +161,23 @@ class LocalModelsTests(TestCase):
                 f"synthèse {synthesized - loaded:.2f}s ; transcription : {text}"
             )
 
+    def test_whisper_unloads_and_reloads_locally_without_network(self):
+        audio = self.synthesize("Bonjour Jarvis.")
+        with (
+            patch("socket.socket.connect", side_effect=AssertionError("Réseau interdit")),
+            patch("socket.create_connection", side_effect=AssertionError("Réseau interdit")),
+        ):
+            self.assertIsNotNone(stt._get_model())
+            stt.unload()
+            self.assertIsNone(stt.model)
+            self.assertIsNone(stt._unload_timer)
+            start = perf_counter()
+            transcript = stt.audio_transcription(audio)
+            elapsed = perf_counter() - start
+            self.assertIsNotNone(stt.model)
+            self.assertIn("bonjour", transcript.lower())
+            print(f"Whisper déchargé puis rechargé hors réseau en {elapsed:.2f}s : {transcript}")
+
     def test_real_playback_with_virtual_audio_output(self):
         tts.close()
         with (

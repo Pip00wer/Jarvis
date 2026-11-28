@@ -190,6 +190,13 @@ class MainWakeWordTests(TestCase):
         self.assertEqual(main_module.main(), 0)
         main_module.tts.close.assert_called_once()
 
+    def test_main_cancels_whisper_idle_timer_on_exit(self):
+        timer = Mock()
+        with patch.object(main_module.stt, "_unload_timer", timer):
+            self.assertEqual(main_module.main(), 0)
+            self.assertIsNone(main_module.stt._unload_timer)
+        timer.cancel.assert_called_once()
+
     def test_microphone_or_wake_word_failure_returns_error(self):
         for error in (
             main_module.sd.PortAudioError("microphone absent"),

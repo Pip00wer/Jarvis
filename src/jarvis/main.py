@@ -546,7 +546,10 @@ def main() -> int:
         print(f"Jarvis arrêté : {error}")
         return 1
     finally:
-        tts.close()
+        try:
+            tts.close()
+        finally:
+            stt.unload()
     return 0
 
 

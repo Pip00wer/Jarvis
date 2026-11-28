@@ -40,6 +40,7 @@ class ContinuousCaptureTests(TestCase):
         self.speech = self.stack.enter_context(patch.object(wake_word.va, "is_speech",
                                                          return_value=False))
         self.capture = self.stack.enter_context(patch.object(wake_word.sd, "InputStream"))
+        self.preload = self.stack.enter_context(patch.object(wake_word.stt, "preload"))
         self.detect.side_effect = [False, False, True]
 
     def stream(self, blocks):
@@ -59,6 +60,7 @@ class ContinuousCaptureTests(TestCase):
         self.assertEqual(result.dtype, np.float32)
         self.assertTrue(stream.closed)
         self.assertEqual(self.detect.call_count, 3)
+        self.preload.assert_called_once()
 
     def test_pre_buffer_is_bounded_even_when_waiting_for_wake_word(self):
         self.detect.side_effect = [False] * 49 + [True]
@@ -125,3 +127,4 @@ class ContinuousCaptureTests(TestCase):
         with self.assertRaisesRegex(wake_word.WakeWordError, "inference failed"):
             wake_word.record_command()
         self.assertTrue(stream.closed)
+        self.preload.assert_not_called()
