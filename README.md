@@ -46,6 +46,24 @@ Après la préparation initiale, cette commande peut être utilisée sans Intern
 avec Ollama toujours lancé sur la machine. `--offline --no-sync` évite également
 les téléchargements de dépendances par `uv`.
 
+### Lancement pratique sous Windows
+
+Vous pouvez aussi double-cliquer sur [launch_jarvis.cmd](launch_jarvis.cmd)
+(ou le lancer depuis n'importe quel dossier) : il se place à la racine du dépôt,
+vérifie si Ollama répond sur `http://127.0.0.1:11434`, démarre `ollama serve`
+en arrière-plan si besoin (attente maximale de 10 s), puis lance Jarvis hors
+ligne. En cas d'erreur, la fenêtre reste ouverte pour lire le diagnostic et
+conserve le code de sortie non nul ; `ollama serve` n'est pas arrêté à la
+fermeture de Jarvis.
+
+Pour créer ou retirer explicitement un raccourci « Jarvis » dans le Menu
+Démarrer Windows (aucun raccourci n'est créé automatiquement) :
+
+```powershell
+uv run --offline --no-sync python -m jarvis.launcher --install-shortcut
+uv run --offline --no-sync python -m jarvis.launcher --remove-shortcut
+```
+
 Au démarrage, Jarvis vérifie la présence des fichiers requis, les réglages
 microphone, le modèle Ollama local, le chargement des modèles et l'initialisation
 de la sortie audio. L'invite de disponibilité n'arrive qu'après ces contrôles.

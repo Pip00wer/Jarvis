@@ -30,12 +30,12 @@ Pour du travail en parallèle, attribuer une branche ou un worktree séparé à 
 5. **Relire** : demander un résumé du diff, des risques et des vérifications. Un second agent peut faire une revue indépendante sur une branche stable.
 6. **Intégrer** : l'utilisateur choisit le moment du commit, du push ou de la fusion. L'agent ne publie pas de changements sans instruction explicite.
 
-## État connu au 23 novembre 2026
+## État connu au 28 novembre 2026
 
 - Dépôt : `Pip00wer/Jarvis`, branche principale `main`.
-- Dernier changement fusionné identifié : PR #15, déchargement de Whisper après 60 secondes d'inactivité, le 18 novembre 2026.
+- Dernier changement fusionné sur `main` : PR #19 (`fix/stt-whisper-unload-safety`), durcissement Windows et tests du déchargement de Whisper après 60 secondes d'inactivité (introduit en PR #15).
 - `README.md` et le code actuel décrivent Piper ; d'anciennes instructions Copilot mentionnaient Edge TTS et ont été supprimées.
-- `PROJECT_STATUS.md` contient un historique détaillé jusqu'au 18 novembre, mais son en-tête annonce encore une vérification au 28 octobre. Vérifier les entrées et le code avant de reprendre une prochaine étape.
+- `PROJECT_STATUS.md` est à jour au 28 novembre 2026. Confronter systématiquement les sections historiques au code et au diff courant avant de reprendre une prochaine étape.
 - Les validations rapportées dans ce document ont été réalisées dans différents environnements. Ne pas les attribuer à la session courante ni les relancer implicitement.
 
 ## Première demande utile à un agent

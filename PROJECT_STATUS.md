@@ -44,6 +44,13 @@ discussion prolongée et utilisation de la plupart des outils sans bug
 rapportées par l'utilisateur le 28 octobre ;
 déchargement du LLM après une minute d'inactivité et reprise avec historique
 validés avec Ollama réel ;
+déchargement de Whisper après une minute d'inactivité implémenté, durci et testé
+hors réseau avec Whisper réel (validation manuelle au micro après 60 s restante) ;
+lanceur pratique Windows (`launch_jarvis.cmd` + `jarvis.launcher`, démarrage
+auto d'Ollama si absent et raccourci Menu Démarrer opt-in) implémenté, testé
+automatiquement avec mocks, validé en réel sous Windows (démarrage à froid
+d'`ollama serve`, détachement sans `ResourceWarning`, création/suppression de
+`Jarvis.lnk`) et fonctionnement confirmé au micro/haut-parleurs par l'utilisateur ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -56,6 +63,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Responsabilité | Module | Technologie et configuration actuelle |
 |---|---|---|
 | Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `qwen3:8b`, réflexion désactivée, température zéro, contexte de 8 192 tokens et historique en mémoire borné en taille et en tours |
+| Lancement pratique Windows | [launcher.py](src/jarvis/launcher.py), [launch_jarvis.cmd](launch_jarvis.cmd) | Vérification locale Ollama + démarrage auto `ollama serve` (10 s max), pause sur erreur, raccourci Menu Démarrer opt-in via `pywin32` |
 | Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
 | Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
 | Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, tampon circulaire de 3 s, même flux micro jusqu'à la fin de la demande |
@@ -79,7 +87,7 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Démarrage : vérification des fichiers non vides, compatibilité des réglages
   microphone, présence d'un modèle Ollama local, chargement des modèles et
   initialisation du mixer avant l'annonce de disponibilité.
-- Cycle : attente de « Salut Jarvis » et capture de la demande sur un seul
+- Cycle : attente de « Jarvis » ou « Salut Jarvis » et capture de la demande sur un seul
   flux micro → transcription et retrait du préfixe → sortie locale ou Ollama →
   outils éventuels → réponse vocale. Aucune invite TTS entre réveil et demande.
 - Wake word : mono 16 kHz, blocs de 1 280 échantillons, gain d'entrée fixe de 2,5,
@@ -1412,7 +1420,59 @@ Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
 
 Limites restantes : validation manuelle au microphone après 60 s de veille et
 observation de la RAM réellement rendue à Windows à effectuer par l'utilisateur.
-Aucun commit ni push.
+Fusionné dans `main` via la PR #19.
+
+## Lancement pratique sous Windows — 28 novembre 2026
+
+Étape 4 du lot convenu, sans nouvelle dépendance Python.
+
+- [launcher.py](src/jarvis/launcher.py) : vérifie `http://127.0.0.1:11434/api/version`
+  sans proxy ni redirections ; si Ollama ne répond pas, lance `ollama serve` en
+  arrière-plan (`CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`), attend jusqu'à
+  10 s avec échec rapide si le processus s'arrête (y compris pendant le dernier
+  intervalle) ou si `ollama` est absent du PATH, puis détache proprement le
+  handle Windows sans `ResourceWarning`.
+  Expose aussi `--install-shortcut` et `--remove-shortcut` (opt-in) pour gérer
+  un raccourci `Jarvis.lnk` dans le Menu Démarrer Windows via `WScript.Shell`
+  (`pywin32`), en convertissant `pywintypes.com_error` en `RuntimeError`, sans
+  Bureau, démarrage automatique ni registre.
+- [launch_jarvis.cmd](launch_jarvis.cmd) : script cliquable à la racine du dépôt
+  (`cd /d "%~dp0"`, fins de ligne `CRLF` garanties par [.gitattributes](.gitattributes)),
+  exécute `uv run --offline --no-sync python -m jarvis.launcher`,
+  garde la fenêtre ouverte avec `pause` uniquement en cas d'erreur et préserve
+  le code de sortie.
+- Documentation resynchronisée : [README.md](README.md), [AGENTS.md](AGENTS.md),
+  [docs/agent-workflow.md](docs/agent-workflow.md) et ce fichier.
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+  **278 tests découverts, 256 réussis, 22 intégrations ignorées** en 3,708 s
+  (dont 18 tests unitaires dans [test_launcher.py](tests/test_launcher.py),
+  tous effets de bord simulés : `httpx`, `subprocess.Popen`, `WScript.Shell`,
+  `pywintypes.com_error`, `APPDATA` temporaire).
+- `uv run --offline --no-sync python -m compileall -q src tests` : réussi.
+- `uv run --offline --no-sync python -m jarvis.launcher --help` et
+  `cmd.exe /c launch_jarvis.cmd --help` : réussis.
+- Validation Windows réelle supervisée (hors mocks, avec `-W error::ResourceWarning`) :
+  - `--remove-shortcut` puis `--install-shortcut` : suppression puis recréation
+    réelle de `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Jarvis.lnk`,
+    vérifié via `WScript.Shell` (`Targetpath` vers `launch_jarvis.cmd`,
+    `WorkingDirectory` à la racine du dépôt, `Description` conforme).
+  - `ensure_ollama()` avec Ollama déjà actif + `_check_local_model("qwen3:8b")` : réussi.
+  - `ensure_ollama()` à froid après arrêt réel du processus `ollama.exe` :
+    détection `before: False`, démarrage automatique de `ollama serve`, attente
+    jusqu'à `Ollama est prêt.` (`after_ensure: True`), aucun `ResourceWarning`
+    après `gc.collect()` et maintien d'`ollama serve` actif après sortie de Python
+    (`after_python_exit: True`).
+
+Retour utilisateur du 28 novembre 2026 : après passage en `CRLF`, l'utilisateur
+confirme que le lancement fonctionne (« Parfait tout fonctionne ») et indique
+que les tests au microphone et sur haut-parleurs ont également été effectués.
+Le détail individuel des scénarios vocaux et les conditions d'essai ne sont pas
+précisés.
+
+Limites restantes : `ollama serve` lancé automatiquement reste actif après
+fermeture de Jarvis (partageable par d'autres outils locaux). Aucun commit ni push.
 
 ## Essais matériels rapportés par l'utilisateur
 
