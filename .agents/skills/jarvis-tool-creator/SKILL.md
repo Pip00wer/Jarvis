@@ -17,4 +17,4 @@ description: Créer, modifier ou tester un outil / une commande vocale dans src/
 ## Tests obligatoires
 - Créer ou mettre à jour `tests/test_<nom_outil>.py`.
 - Mocker systématiquement les effets de bord Windows (`subprocess.run`, `os.system`, accès disque utilisateur).
-- Exécuter `uv run pytest tests/test_<nom_outil>.py` après modification.
+- Exécuter `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -p test_<nom_outil>.py -v` après modification.

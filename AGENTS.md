@@ -9,7 +9,7 @@ Avant toute modification :
 3. Vérifier l'état Git, la branche active et les changements déjà présents. Les préserver.
 4. Lire le code concerné et vérifier que la documentation correspond encore à l'implémentation.
 
-Le dépôt est un assistant vocal Python destiné à Windows. Le statut détaillé est historique et peut contenir des entrées datées : confronter toute affirmation utile au code et aux changements récents. Au 23 novembre 2026, le dernier changement fusionné identifié est la PR #15 du 18 novembre 2026. L'en-tête de `PROJECT_STATUS.md` peut être plus ancien que ses dernières sections.
+Le dépôt est un assistant vocal Python destiné à Windows. Le statut détaillé est historique et peut contenir des entrées datées : confronter toute affirmation utile au code et aux changements récents. Au 28 novembre 2026, le dernier changement applicatif fusionné est la PR #15 (déchargement de Whisper après 60 s d'inactivité) et les PR #16 à #18 portent sur la documentation et la configuration d'agents. L'en-tête de `PROJECT_STATUS.md` peut être plus ancien que ses dernières sections.
 
 ## Règles de travail
 
@@ -17,7 +17,7 @@ Le dépôt est un assistant vocal Python destiné à Windows. Le statut détaill
 - Utiliser les versions et commandes réellement définies par `pyproject.toml`, `.python-version`, `uv.lock` et le README. Ne pas supposer que des instructions historiques sont encore exactes.
 - Préserver la structure sous `src/jarvis/` et les responsabilités séparées.
 - Faire des changements ciblés, cohérents avec le code existant. Éviter les réécritures et dépendances sans besoin démontré.
-- Le développement principal s'effectue sur Windows. Distinguer systématiquement les tests automatiques (uv run pytest avec mocks) des validations matérielles réelles (microphone, sortie audio Piper, commandes système Windows) qui nécessitent une exécution manuelle supervisée.
+- Le développement principal s'effectue sur Windows. Distinguer systématiquement les tests automatiques (`uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -v` avec mocks) des validations matérielles réelles (microphone, sortie audio Piper, commandes système Windows) qui nécessitent une exécution manuelle supervisée.
 - Ne jamais présenter une recommandation comme une fonctionnalité réalisée.
 - Distinguer tests unitaires, intégrations avec modèles/services réels et validations au microphone ou sur Windows. Ne déclarer que les vérifications réellement exécutées.
 - Ne pas lancer d'action Windows réelle, d'application ou de commande vocale pendant les tests ; simuler les effets de bord.
