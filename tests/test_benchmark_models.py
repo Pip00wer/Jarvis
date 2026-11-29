@@ -21,17 +21,27 @@ def message(name=None, arguments=None, content=""):
 
 class ModelBenchmarkTests(TestCase):
     def test_tools_arguments_and_literal_note_content_are_evaluated(self):
-        case = benchmark.Case("note", "add_note", "acheter du café")
-        self.assertEqual(benchmark.evaluate(case, message("add_note", {"content": "Acheter du café."})),
-                         (True, True))
-        self.assertEqual(benchmark.evaluate(case, message("add_note", {"content": "autre note"})),
-                         (True, False))
-        self.assertEqual(benchmark.evaluate(case, message("search_notes", {"query": "café"})),
-                         (False, False))
-        self.assertEqual(benchmark.evaluate(case, message("add_note", {"content": ""})),
-                         (True, False))
-        self.assertEqual(benchmark.evaluate(case, message("add_note", {"content": "café", "extra": 1})),
-                         (True, False))
+        case = benchmark.Case("note", "manage_notes", "acheter du café", action="add")
+        self.assertEqual(
+            benchmark.evaluate(case, message("manage_notes", {"action": "add", "content": "Acheter du café."})),
+            (True, True),
+        )
+        self.assertEqual(
+            benchmark.evaluate(case, message("manage_notes", {"action": "add", "content": "autre note"})),
+            (True, False),
+        )
+        self.assertEqual(
+            benchmark.evaluate(case, message("manage_notes", {"action": "search", "query": "café"})),
+            (False, False),
+        )
+        self.assertEqual(
+            benchmark.evaluate(case, message("manage_notes", {"action": "add", "content": ""})),
+            (True, False),
+        )
+        self.assertEqual(
+            benchmark.evaluate(case, message("manage_notes", {"action": "add", "content": "café", "extra": 1})),
+            (True, False),
+        )
 
     def test_conversation_requires_content_and_no_tools(self):
         case = benchmark.Case("Bonjour", None)

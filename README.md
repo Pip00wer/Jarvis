@@ -159,13 +159,13 @@ normalement. Certaines erreurs de capture/transcription ou de transport Ollama
 permettent une nouvelle tentative.
 
 L'historique est limité à **8 demandes au maximum et à un budget de taille**.
-Les consignes et les 17 schémas d'outils occupent la réserve dédiée (environ
-2 440 tokens Qwen3 mesurés après compaction du prompt et des docstrings) :
+Les consignes et les 8 schémas d'outils regroupés occupent la réserve dédiée
+(environ 2 238 tokens Qwen3 mesurés) :
 le contexte implicite de 4 096 tokens laissait trop peu de place à
 l'historique et à la réponse. Jarvis demande 8 192 tokens à Ollama,
 y compris pour la présentation des consultations et le comparatif de modèles.
 
-Sur ces 8 192 tokens, 2 816 sont réservés aux consignes et outils, et 512
+Sur ces 8 192 tokens, 2 560 sont réservés aux consignes et outils, et 512
 à la réponse. Pour les messages restants, le code compte prudemment un
 token pour deux octets UTF-8 du JSON, avec une marge de 24 par message pour les
 balises (~2× plus prudent que le ratio réel Qwen3, sans être un tokenizer exact).
@@ -174,6 +174,14 @@ complets, avec leurs appels et résultats d'outils ; le retrait est signalé
 dans la console. Le message système et la demande en cours restent présents,
 ainsi que la question et ses réponses pendant une clarification.
 Les notes et tâches SQLite ne sont pas supprimées par ce nettoyage.
+
+Pour les commandes vocales courantes et non ambiguës (heure, pause/reprise/suivant/précédent,
+volume général Windows sans application ciblée, minuteurs simples sans libellé),
+un **fast-path déterministe** ([fast_path.py](src/jarvis/fast_path.py)) exécute
+directement l'outil local sur correspondance exacte de la phrase complète, sans
+appeler ni recharger Ollama (**0 token**). Toute négation, explication,
+application nommée, réponse de suivi ou formulation incertaine reste déléguée
+normalement à Qwen3.
 
 Une demande ou des résultats qui ne tiennent pas seuls dans le budget
 déclenchent un avertissement explicite, sans envoi du contexte trop grand
@@ -194,11 +202,11 @@ Il ne relance pas automatiquement cette action.
 
 ## Contrôle des outils
 
-Le code autorise uniquement `get_current_time`, `open_application`, `add_note`,
-`get_recent_notes`, `search_notes`, `delete_note`, `add_task`, `get_today_tasks`,
-`get_tasks`, `get_tasks_for_date`, `delete_task`, `complete_task`,
-`get_completed_tasks`, `control_volume`, `control_app_volume`,
-`control_playback` et `manage_timer`, avec leurs arguments attendus.
+Le code autorise uniquement **8 outils** : `get_current_time`,
+`open_application`, `manage_notes` (`add`, `recent`, `search`, `delete`),
+`manage_tasks` (`add`, `today`, `list`, `for_date`, `complete`, `completed`,
+`delete`), `control_volume`, `control_app_volume`, `control_playback` et
+`manage_timer`, avec leurs arguments attendus.
 Les outils inconnus, les arguments supplémentaires
 ou les types invalides sont refusés avant toute exécution. Le modèle ne peut
 pas fournir un argument `confirmed` pour contourner l'autorisation.

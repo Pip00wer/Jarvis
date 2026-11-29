@@ -493,6 +493,7 @@ class MediaOrchestrationTests(TestCase):
                 tool = Mock(side_effect=result if isinstance(result, Exception) else None,
                             return_value=result)
                 with (
+                    patch.object(main.fast_path, "match_fast_path", return_value=None),
                     patch.object(main.wake_word, "record_command", side_effect=["audio", KeyboardInterrupt]),
                     patch.object(main.stt, "audio_transcription", return_value="réduis le son de moitié"),
                     patch.object(main.stt, "record_audio") as confirmation,

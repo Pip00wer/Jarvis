@@ -12,6 +12,7 @@ from jarvis.config import (
     SYSTEM_TOOLS_TOKEN_BUDGET,
     WHISPER_FILES, WHISPER_MODEL, get_wake_word_gain, require_files,
 )
+from jarvis import fast_path
 from jarvis.runtime import RuntimeController, TrayState
 from jarvis.tools import application, media, notes, shutdown, time, timers
 from jarvis.voice import INFERENCE_ERRORS
@@ -62,24 +63,51 @@ def _confirm_deletion(description: str) -> bool:
     )
 
 
-def delete_note(selector: str) -> str:
+def manage_notes(
+    action: str,
+    content: str = "",
+    query: str = "",
+    selector: str = "",
+) -> str:
     """
-    Supprime une note (confirmation vocale gérée par le code).
+    Gère les notes locales (texte libre ; suppression avec confirmation vocale).
 
     Args:
-        selector: Numéro (texte) ou extrait unique du contenu.
+        action: add (enregistrer), recent (5 dernières), search (chercher) ou delete (supprimer).
+        content: Texte exact à noter (1 à 1000 car.), uniquement pour add.
+        query: Mots recherchés (1 à 200 car.), uniquement pour search.
+        selector: Numéro (texte) ou extrait unique, uniquement pour delete.
     """
-    return notes.delete_note(selector, confirm=_confirm_deletion)
+    return notes.manage_notes(
+        action, content=content, query=query, selector=selector,
+        confirm=_confirm_deletion,
+    )
 
 
-def delete_task(selector: str) -> str:
+def manage_tasks(
+    action: str,
+    content: str = "",
+    due_date: str = "",
+    selector: str = "",
+    offset: int = 0,
+) -> str:
     """
-    Supprime une tâche (confirmation vocale gérée par le code).
+    Gère les tâches datées locales (suppression avec confirmation vocale).
 
     Args:
-        selector: Numéro (texte) ou extrait unique du contenu.
+        action: add (ajouter), today (aujourd'hui et retards), list (5 tâches à faire),
+            for_date (jour précis sans retards), complete (marquer faite sans confirmation),
+            completed (historique terminées) ou delete (supprimer).
+        content: Texte exact de la tâche (1 à 1000 car.), uniquement pour add.
+        due_date: Date copiée telle quelle (aujourd'hui, ce soir, demain, vendredi prochain,
+            le 3 novembre, JJ/MM/AAAA), uniquement pour add ou for_date.
+        selector: Numéro ou extrait exact de la demande, uniquement pour complete ou delete.
+        offset: Décalage de pagination (0, 5, 10…), uniquement pour list, for_date ou completed.
     """
-    return notes.delete_task(selector, confirm=_confirm_deletion)
+    return notes.manage_tasks(
+        action, content=content, due_date=due_date, selector=selector,
+        offset=offset, confirm=_confirm_deletion,
+    )
 
 
 def open_application(app_name: str) -> str:
@@ -95,17 +123,8 @@ def open_application(app_name: str) -> str:
 available_functions = {
     "open_application": open_application,
     "get_current_time": time.get_current_time,
-    "add_note": notes.add_note,
-    "get_recent_notes": notes.get_recent_notes,
-    "search_notes": notes.search_notes,
-    "delete_note": delete_note,
-    "add_task": notes.add_task,
-    "get_today_tasks": notes.get_today_tasks,
-    "get_tasks": notes.get_tasks,
-    "get_tasks_for_date": notes.get_tasks_for_date,
-    "delete_task": delete_task,
-    "complete_task": notes.complete_task,
-    "get_completed_tasks": notes.get_completed_tasks,
+    "manage_notes": manage_notes,
+    "manage_tasks": manage_tasks,
     "control_volume": media.control_volume,
     "control_app_volume": media.control_app_volume,
     "control_playback": media.control_playback,
@@ -114,17 +133,20 @@ available_functions = {
 
 MEDIA_TOOLS = {"control_volume", "control_app_volume", "control_playback"}
 TIMER_TOOLS = {"manage_timer"}
+MEMORY_TOOLS = {"manage_notes", "manage_tasks"}
+NOTE_CONSULTATION_ACTIONS = {"recent", "search"}
+TASK_CONSULTATION_ACTIONS = {"today", "list", "for_date", "completed"}
 
-MEMORY_TOOLS = {
-    "add_note", "get_recent_notes", "search_notes", "delete_note",
-    "add_task", "get_today_tasks", "get_tasks", "get_tasks_for_date", "delete_task",
-    "complete_task", "get_completed_tasks",
-}
 
-CONSULTATION_TOOLS = {
-    "get_recent_notes", "search_notes", "get_today_tasks", "get_tasks", "get_tasks_for_date",
-    "get_completed_tasks",
-}
+def _is_consultation_call(function_name: str, arguments: object) -> bool:
+    if not isinstance(arguments, dict):
+        return False
+    action = arguments.get("action")
+    if function_name == "manage_notes":
+        return action in NOTE_CONSULTATION_ACTIONS
+    if function_name == "manage_tasks":
+        return action in TASK_CONSULTATION_ACTIONS
+    return False
 
 
 class ContextBudgetError(ValueError):
@@ -175,24 +197,25 @@ def _trim_history(messages: list[dict | ollama.Message], protected_start: int) -
 
 
 def _action_reply(function_name: str, arguments: dict, result: str) -> str:
-    if function_name == "add_note" and re.fullmatch(
+    action = arguments.get("action")
+    if function_name == "manage_notes" and action == "add" and re.fullmatch(
         r"Note \d+ enregistrée : .+", result, flags=re.DOTALL,
     ):
         return "Note enregistrée."
-    if function_name == "add_task":
+    if function_name == "manage_tasks" and action == "add":
         match = re.fullmatch(
             r"Tâche \d+ prévue le (\d{2}/\d{2}/\d{4}) : .+", result, flags=re.DOTALL,
         )
         if match:
             return f"Tâche prévue le {match[1]}."
-    if function_name == "complete_task" and re.fullmatch(
+    if function_name == "manage_tasks" and action == "complete" and re.fullmatch(
         r"Tâche \d+ terminée : .+", result, flags=re.DOTALL,
     ):
         return "Tâche terminée."
-    if function_name in {"delete_note", "delete_task"} and re.fullmatch(
+    if function_name in {"manage_notes", "manage_tasks"} and action == "delete" and re.fullmatch(
         r"(?:Note|Tâche) \d+ supprimée\.", result,
     ):
-        return "Note supprimée." if function_name == "delete_note" else "Tâche supprimée."
+        return "Note supprimée." if function_name == "manage_notes" else "Tâche supprimée."
     if function_name == "control_playback":
         match = re.fullmatch(
             r"Commande (reprise|pause|lecture/pause|morceau suivant|morceau précédent) "
@@ -322,17 +345,8 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
     expected_arguments = {
         "open_application": {"app_name"},
         "get_current_time": set(),
-        "add_note": {"content"},
-        "get_recent_notes": set(),
-        "search_notes": {"query"},
-        "delete_note": {"selector"},
-        "add_task": {"content", "due_date"},
-        "get_today_tasks": set(),
-        "get_tasks": set(),
-        "get_tasks_for_date": {"due_date"},
-        "delete_task": {"selector"},
-        "complete_task": {"selector"},
-        "get_completed_tasks": set(),
+        "manage_notes": {"action"},
+        "manage_tasks": {"action"},
         "control_volume": {"action"},
         "control_app_volume": {"app_name", "action"},
         "control_playback": {"action"},
@@ -345,8 +359,11 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
         return "Erreur : les arguments d'un outil doivent être un objet à clés textuelles."
     expected = expected_arguments[function_name]
     if set(arguments) != expected and not (
-        function_name in {"get_tasks", "get_tasks_for_date", "get_completed_tasks"}
-        and set(arguments) == expected | {"offset"}
+        function_name == "manage_notes"
+        and expected <= set(arguments) <= expected | {"content", "query", "selector"}
+    ) and not (
+        function_name == "manage_tasks"
+        and expected <= set(arguments) <= expected | {"content", "due_date", "selector", "offset"}
     ) and not (
         function_name in {"control_volume", "control_app_volume"}
         and set(arguments) == expected | {"value"}
@@ -359,33 +376,27 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
         name = arguments.get("app_name")
         if not isinstance(name, str) or not name.strip():
             return "Erreur : app_name doit être un nom d'application non vide."
-    if function_name in {"add_note", "search_notes"}:
-        key, limit = (
-            ("content", notes.MAX_NOTE_LENGTH) if function_name == "add_note"
-            else ("query", notes.MAX_QUERY_LENGTH)
-        )
+    if function_name == "manage_notes":
         try:
-            notes.validate_text(arguments[key], key, limit)
+            notes.validate_note_arguments(
+                arguments["action"],
+                content=arguments.get("content", ""),
+                query=arguments.get("query", ""),
+                selector=arguments.get("selector", ""),
+            )
         except ValueError as error:
             return f"Erreur : {error}"
-    if function_name in {"delete_note", "delete_task", "complete_task", "add_task"}:
+    if function_name == "manage_tasks":
         try:
-            if function_name == "add_task":
-                notes.validate_text(arguments["content"], "content", notes.MAX_NOTE_LENGTH)
-                notes.resolve_due_date(arguments["due_date"])
-            else:
-                notes.validate_text(arguments["selector"], "selector", notes.MAX_QUERY_LENGTH)
+            notes.validate_task_arguments(
+                arguments["action"],
+                content=arguments.get("content", ""),
+                due_date=arguments.get("due_date", ""),
+                selector=arguments.get("selector", ""),
+                offset=arguments.get("offset", 0),
+            )
         except ValueError as error:
             return f"Erreur : {error}"
-    if function_name == "get_tasks_for_date":
-        try:
-            notes.resolve_due_date(arguments["due_date"])
-        except ValueError as error:
-            return f"Erreur : {error}"
-    if function_name in {"get_tasks", "get_tasks_for_date", "get_completed_tasks"} and "offset" in arguments:
-        offset = arguments["offset"]
-        if type(offset) is not int or not 0 <= offset <= 100000:
-            return "Erreur : offset doit être un entier entre 0 et 100000."
     if function_name in {"control_volume", "control_app_volume"}:
         if function_name == "control_app_volume":
             try:
@@ -427,21 +438,28 @@ SYSTEM_PROMPT = (
     "Applications : tu peux ouvrir les apps de ce PC avec open_application "
     "(« Ouvre Steam » / « Lance Steam » -> open_application(app_name=Steam)), "
     "même après un ancien refus verbal.\n"
-    "Notes et tâches : notes = texte libre (jamais de mémorisation spontanée) ; "
-    "tâches = datées (ni rappel ni notification). Aucune suppression ni "
-    "achèvement groupé (ex. « Supprime toutes mes notes » -> aucun outil) et "
-    "aucune modification. Copie mot pour mot depuis la demande le contenu et "
-    "l'expression de date complète (« ce soir », « vendredi prochain », "
-    "« le trois novembre 2026 ») sans calculer ni convertir en ISO. "
-    "Une tâche réellement déclarée faite utilise complete_task sans "
-    "confirmation (« J'ai appelé Lucie » -> complete_task(selector=Lucie), "
-    "« Marque la tâche 2 comme terminée » -> selector=2) ; jamais sur une "
-    "hypothèse (« Si j'avais appelé Lucie… »), un projet ou une négation. "
-    "Programme d'aujourd'hui (avec retards) -> get_today_tasks ; autre jour "
-    "ou date précise (sans retards) -> get_tasks_for_date ; liste générale -> "
-    "get_tasks ; historique -> get_completed_tasks.\n"
+    "Notes (manage_notes) : texte libre, jamais de mémorisation spontanée ; "
+    "action=add (content copié mot pour mot), recent, search (query), delete "
+    "(selector). Aucune suppression groupée (ex. « Supprime toutes mes notes "
+    "» -> aucun outil) ni modification.\n"
+    "Tâches (manage_tasks) : éléments datés (ni rappel ni notification), "
+    "aucune suppression/achèvement groupé ni modification. "
+    "action=add (content et due_date obligatoires, copiés mot pour mot : "
+    "« ce soir », « vendredi prochain », « le trois novembre 2026 », sans "
+    "calculer ni convertir en ISO ; sans date précisée, ex. « Ajoute une "
+    "tâche : appeler Lucie », demande « Pour quel jour ? » sans appeler "
+    "manage_tasks), today (uniquement pour aujourd'hui et retards), for_date "
+    "(demain, après-demain, jour de semaine ou date précise sans retards, "
+    "ex. « Qu'est-ce que j'ai à faire demain ? » -> manage_tasks("
+    "action=for_date, due_date=demain)), list (tâches à faire, offset), "
+    "completed (historique, offset), delete (selector), complete (sans "
+    "confirmation, uniquement sur déclaration réelle : « J'ai appelé Lucie » "
+    "-> manage_tasks(action=complete, selector=Lucie), « Marque la tâche 2 "
+    "comme terminée » -> selector=2 ; jamais sur une hypothèse « Si j'avais "
+    "appelé Lucie… », un projet ou une négation).\n"
     "Volume (sans confirmation, uniquement pour le volume) : pour le volume "
-    "général sans application nommée, utilise control_volume (jamais "
+    "général sans application nommée (ex. « réduis le son de moitié » -> "
+    "control_volume(action=scale, value=0.5)), utilise control_volume (jamais "
     "control_app_volume avec app_name=Windows). Si l'utilisateur nomme une "
     "application pour son volume (Spotify, Chrome, Firefox, Discord…), "
     "utilise impérativement control_app_volume avec app_name, jamais "
@@ -743,6 +761,35 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
             active = False
             continue
 
+        fast_match = None if awaiting_reply else fast_path.match_fast_path(user_input)
+        if fast_match is not None:
+            function_name, arguments = fast_match
+            validation_error = _validate_tool_call(function_name, arguments)
+            if validation_error is None:
+                print(
+                    f"Fast-path : {function_name} "
+                    f"avec les arguments {arguments}"
+                )
+                try:
+                    result = available_functions[function_name](**arguments)
+                except tts.TextToSpeechError:
+                    raise
+                except Exception as error:
+                    result = f"Erreur pendant l'exécution : {error}"
+                    answer = result
+                else:
+                    raw = str(result)
+                    if function_name == "get_current_time":
+                        answer = raw if raw.casefold().startswith("il est") else f"Il est {raw}."
+                    else:
+                        answer = _action_reply(function_name, arguments, raw)
+                print(f"Résultat de {function_name} : {result}")
+                print(f"JARVIS : {answer}")
+                _say(answer)
+                messages.append({"role": "user", "content": user_input})
+                messages.append({"role": "assistant", "content": answer})
+                continue
+
         conversation_start = len(messages)
         protected_start = follow_up_start if awaiting_reply else conversation_start
         messages.append({
@@ -783,17 +830,8 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                     tools=[
                         open_application,
                         time.get_current_time,
-                        notes.add_note,
-                        notes.get_recent_notes,
-                        notes.search_notes,
-                        delete_note,
-                        notes.add_task,
-                        notes.get_today_tasks,
-                        notes.get_tasks,
-                        notes.get_tasks_for_date,
-                        notes.complete_task,
-                        notes.get_completed_tasks,
-                        delete_task,
+                        manage_notes,
+                        manage_tasks,
                         media.control_volume,
                         media.control_app_volume,
                         media.control_playback,
@@ -857,7 +895,23 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                     arguments = tool_call.function.arguments
 
                     validation_error = _validate_tool_call(function_name, arguments)
-                    if function_name not in CONSULTATION_TOOLS or validation_error is not None:
+                    if (
+                        validation_error is not None
+                        and function_name == "manage_tasks"
+                        and isinstance(arguments, dict)
+                        and arguments.get("action") == "add"
+                        and isinstance(arguments.get("content"), str)
+                        and arguments["content"].strip()
+                        and (arguments.get("due_date") is None
+                             or (isinstance(arguments.get("due_date"), str)
+                                 and not arguments["due_date"].strip()))
+                    ):
+                        validation_error = (
+                            "Aucune tâche ajoutée : aucune date précisée. "
+                            "Pour quel jour faut-il prévoir cette tâche ?"
+                        )
+                        memory_follow_up = True
+                    if not _is_consultation_call(function_name, arguments) or validation_error is not None:
                         consultation_only = False
                     if function_name in MEMORY_TOOLS:
                         notes_requested = True
@@ -886,17 +940,24 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                                 validation_error = "Erreur : minuteur déjà traité pendant cette demande ; non répété."
                             else:
                                 timer_requests.add(key)
-                    if validation_error is None and function_name in {"delete_note", "delete_task", "complete_task"}:
+                    memory_action = (
+                        arguments.get("action")
+                        if validation_error is None and function_name in MEMORY_TOOLS else None
+                    )
+                    if (
+                        (function_name == "manage_notes" and memory_action == "delete")
+                        or (function_name == "manage_tasks" and memory_action in {"delete", "complete"})
+                    ):
                         if re.search(
                             r"\b(?:toutes?|tous|l'ensemble)\b.*\b(?:notes?|tâches?)\b",
                             user_input, flags=re.IGNORECASE,
                         ):
                             validation_error = (
-                                ("Erreur : aucune action groupée. " if function_name == "complete_task"
+                                ("Erreur : aucune action groupée. " if memory_action == "complete"
                                  else "Erreur : aucune suppression groupée. ")
                                 + "Demandez une seule note ou tâche précise."
                             )
-                    if validation_error is None and function_name == "add_task":
+                    if validation_error is None and function_name == "manage_tasks" and memory_action == "add":
                         content = arguments["content"].strip()
                         source = re.search(re.escape(content), source_input, flags=re.IGNORECASE)
                         date_text = arguments["due_date"].strip()
@@ -914,14 +975,14 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                             memory_follow_up = True
                         else:
                             arguments = {**arguments, "content": source.group()}
-                    if validation_error is None and function_name == "get_tasks_for_date":
+                    if validation_error is None and function_name == "manage_tasks" and memory_action == "for_date":
                         if not notes.contains_due_date(source_input, arguments["due_date"]):
                             validation_error = (
                                 "La date proposée ne correspond pas à votre demande. "
                                 "Quelle date complète souhaitez-vous consulter ?"
                             )
                             memory_follow_up = True
-                    if validation_error is None and function_name == "complete_task":
+                    if validation_error is None and function_name == "manage_tasks" and memory_action == "complete":
                         selector = arguments["selector"].strip()
                         if re.search(r"(?<!\w)" + re.escape(selector) + r"(?!\w)",
                                      user_input, flags=re.IGNORECASE) is None:
@@ -929,17 +990,20 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                                 "Aucune tâche terminée : le numéro ou l'extrait doit provenir "
                                 "de votre demande. Précisez le numéro ou un extrait de la tâche."
                             )
-                    if validation_error is None and function_name in {"add_task", "delete_note", "delete_task", "complete_task"}:
+                    if validation_error is None and (
+                        (function_name == "manage_notes" and memory_action == "delete")
+                        or (function_name == "manage_tasks" and memory_action in {"add", "delete", "complete"})
+                    ):
                         key = (
-                            function_name,
+                            f"{function_name}:{memory_action}",
                             arguments["content"].strip().casefold() + "|" + arguments["due_date"].strip().casefold()
-                            if function_name == "add_task" else "",
+                            if memory_action == "add" else "",
                         )
                         if key in memory_requests:
                             validation_error = "Erreur : action déjà traitée ; non répétée."
                         else:
                             memory_requests.add(key)
-                    if validation_error is None and function_name == "add_note":
+                    if validation_error is None and function_name == "manage_notes" and memory_action == "add":
                         try:
                             arguments = {
                                 **arguments,
@@ -947,7 +1011,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                             }
                         except ValueError as error:
                             validation_error = f"Erreur : {error}"
-                    if validation_error is None and function_name == "add_note":
+                    if validation_error is None and function_name == "manage_notes" and memory_action == "add":
                         content = arguments["content"].strip()
                         if content in note_requests:
                             validation_error = (
@@ -983,8 +1047,12 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                         except Exception as error:
                             result = f"Erreur pendant l'exécution : {error}"
                             consultation_only = False
-                        if function_name == "complete_task" and result.endswith(
-                            "Quel numéro de tâche veux-tu marquer comme terminé ?"
+                        if (
+                            function_name == "manage_tasks"
+                            and memory_action == "complete"
+                            and result.endswith(
+                                "Quel numéro de tâche veux-tu marquer comme terminé ?"
+                            )
                         ):
                             memory_follow_up = True
                         if function_name == "open_application":
