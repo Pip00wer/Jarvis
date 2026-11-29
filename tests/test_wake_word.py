@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
+from jarvis import config
 from jarvis.voice import wake_word
 
 
@@ -203,6 +204,16 @@ class WakeWordGateTests(TestCase):
         for gain in (0, 9, float("nan")):
             with self.assertRaises(ValueError):
                 wake_word.to_pcm16(np.zeros(4, dtype=np.float32), gain)
+
+    def test_parse_wake_word_gain_defaults_to_unity_and_accepts_valid_overrides(self):
+        self.assertEqual(config.DEFAULT_WAKE_WORD_GAIN, 1.0)
+        self.assertEqual(config.parse_wake_word_gain(None), 1.0)
+        self.assertEqual(config.parse_wake_word_gain("   "), 1.0)
+        self.assertEqual(config.parse_wake_word_gain("2.5"), 2.5)
+        self.assertEqual(config.parse_wake_word_gain("2,5"), 2.5)
+        for raw in ("0", "0.5", "8.1", "abc", "nan", "inf"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                config.parse_wake_word_gain(raw)
 
     def test_high_score_interrupts_release_sequence(self):
         self.assertTrue(self.gate.update(0.8, 0.8))

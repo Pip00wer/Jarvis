@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 import sounddevice as sd
 
+from jarvis.config import WAKE_WORD_GAIN
 from . import speech_to_text as stt
 from . import text_to_speech as tts
 from . import voice_activity as va
@@ -17,7 +18,7 @@ from . import voice_activity as va
 
 RATE = 16000
 CHUNK = 1280  # 80 ms à 16 kHz
-INPUT_GAIN = 2.5
+INPUT_GAIN = WAKE_WORD_GAIN
 
 THRESHOLD = 0.5
 DETECTION_PATIENCE = 2

@@ -1584,7 +1584,35 @@ ajout documentaire.
 
 Limites restantes : réévaluer si besoin le gain wake word (2,5) avec le nouveau
 microphone via `jarvis.diagnose_audio` ; `ollama serve` reste actif après
-fermeture. Aucun commit ni push.
+fermeture. Fusionné dans `main` via la PR #22.
+
+## Réglage du gain wake word pour le nouveau micro — 29 novembre 2026
+
+Relevés `jarvis.diagnose_audio --duration 30` transmis par l'utilisateur sur
+son nouveau microphone **Sonos Ace (USB)** :
+- Avec `--gain 2.5` : silence à `-96,7 dBFS`, parole brute déjà entre `-12,3`
+  et `-21,3 dBFS` (crêtes `-0,3` à `-1,5 dBFS`), entraînant **1,1 % à 12,8 %
+  de saturation** après gain (4 réveils jusqu'à `0,994`, aucun faux réveil).
+- Avec `--gain 1` : **0,00 % de saturation** partout, 6 tentatives réussies
+  sur 6 (scores `0,78` à `0,98`), aucun faux réveil observé (un double réveil
+  à 15,5 s / 16,2 s spécifique à l'écoute continue du diagnostic, sans impact
+  sur `record_command()`).
+
+Changement appliqué :
+- [config.py](src/jarvis/config.py) et [wake_word.py](src/jarvis/voice/wake_word.py) :
+  passage du gain wake word par défaut à **`1.0`** (`DEFAULT_WAKE_WORD_GAIN`),
+  surchargeable entre `1` et `8` par la variable d'environnement
+  `JARVIS_WAKE_WORD_GAIN` (virgule ou point acceptés, validation explicite).
+- [test_wake_word.py](tests/test_wake_word.py) et
+  [test_continuous_capture.py](tests/test_continuous_capture.py) : test de
+  `parse_wake_word_gain` (défaut, surcharges valides et rejet hors plage) et
+  isolation explicite d'un gain `2.5` dans le test de capture continue.
+- [README.md](README.md) aligné sur le défaut `1.0` et `JARVIS_WAKE_WORD_GAIN`.
+
+Vérifications exécutées : suite complète `unittest` avec `-W error::ResourceWarning`
+(**308 tests découverts, 286 réussis, 22 intégrations ignorées**), `compileall`
+et `git diff --check`. Essai en usage réel avec Jarvis complet sur le Sonos Ace
+à apprécier par l'utilisateur.
 
 ## Essais matériels rapportés par l'utilisateur
 

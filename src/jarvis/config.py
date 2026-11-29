@@ -1,3 +1,4 @@
+import math
 import os
 from collections.abc import Iterable
 from pathlib import Path
@@ -20,6 +21,26 @@ OLLAMA_MODEL = "qwen3:8b"
 OLLAMA_CONTEXT_TOKENS = 8192
 OLLAMA_KEEP_ALIVE_SECONDS = 60
 WHISPER_IDLE_SECONDS = 60
+DEFAULT_WAKE_WORD_GAIN = 1.0
+
+
+def parse_wake_word_gain(raw: str | None, default: float = DEFAULT_WAKE_WORD_GAIN) -> float:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip().replace(",", "."))
+    except ValueError as error:
+        raise ValueError(
+            f"JARVIS_WAKE_WORD_GAIN invalide ({raw!r}) : attendu un nombre entre 1 et 8."
+        ) from error
+    if not math.isfinite(value) or not 1.0 <= value <= 8.0:
+        raise ValueError(
+            f"JARVIS_WAKE_WORD_GAIN hors plage ({raw!r}) : attendu un nombre entre 1 et 8."
+        )
+    return value
+
+
+WAKE_WORD_GAIN = parse_wake_word_gain(os.environ.get("JARVIS_WAKE_WORD_GAIN"))
 WAKE_SOUND_ENABLED = True
 WAKE_SOUND_VOLUME = 0.28
 # Prompt système et schémas : environ 3 600 tokens Qwen, marge comprise.

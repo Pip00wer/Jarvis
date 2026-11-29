@@ -547,8 +547,9 @@ généré en mémoire) confirme la détection et l'enregistrement continue sans
 fermeture du microphone. Ce signal est activable et réglable via
 `WAKE_SOUND_ENABLED` et `WAKE_SOUND_VOLUME` dans [config.py](src/jarvis/config.py) ;
 un échec de lecture du carillon est journalisé sans interrompre la commande.
-Le gain 2,5 sert uniquement au détecteur ; Whisper reçoit l'audio original non
-amplifié.
+Le gain wake word (`WAKE_WORD_GAIN`, `1.0` par défaut, surchargeable via
+`JARVIS_WAKE_WORD_GAIN` entre `1` et `8`) sert uniquement au détecteur ; Whisper
+reçoit toujours l'audio original non amplifié.
 
 Une fenêtre minimale de trois secondes après la détection laisse le temps
 de faire une courte pause avant la demande. Ensuite, 1,5 seconde de silence
@@ -660,12 +661,11 @@ uv run --offline --no-sync python -m jarvis.diagnose_audio --duration 30 --gain 
 
 Le gain amplifie aussi le bruit : il n'améliore pas le rapport signal/bruit et
 peut saturer. Il est limité à ce diagnostic et ne modifie ni Windows ni Jarvis.
-Le wake word de Jarvis utilise désormais un gain fixe de **2,5** (environ +8 dB).
-Le gain 2 avait amélioré les réveils lors des essais utilisateur ; cette hausse
-supplémentaire d'environ 1,9 dB reste à valider en usage réel, notamment pour
-la saturation et les faux réveils. Le diagnostic reste à gain 1 par défaut :
-utiliser `--gain 2.5` pour reproduire le réglage actuel. Le seuil 0,5 et la patience de
-deux fenêtres restent inchangés. Le gain ne s'applique pas à la capture Whisper
+Le wake word de Jarvis utilise désormais un gain par défaut de **1,0** (sans
+amplification, adapté au micro casque USB sans saturation), surchargeable au
+besoin entre `1` et `8` via la variable d'environnement `JARVIS_WAKE_WORD_GAIN`
+(ex. `2.5` pour un micro plus faible). Le seuil 0,5 et la patience de deux
+fenêtres restent inchangés. Le gain ne s'applique pas à la capture Whisper
 ni à son filtre de parole ; il ne modifie aucun réglage de volume Windows.
 `--device 23`, par exemple, sélectionne un index de la liste ; les index peuvent
 changer selon la machine et ne sont pas mémorisés.

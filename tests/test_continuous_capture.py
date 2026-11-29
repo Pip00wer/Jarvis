@@ -99,9 +99,10 @@ class ContinuousCaptureTests(TestCase):
     def test_input_gain_only_affects_detection_not_transcription(self):
         self.detect.side_effect = [True]
         self.stream([4096] * 154)
-        result = wake_word.record_command()
+        with patch.object(wake_word, "INPUT_GAIN", 2.5):
+            result = wake_word.record_command()
         pcm = self.detect.call_args.args[1]
-        np.testing.assert_array_equal(pcm, int(4096 * wake_word.INPUT_GAIN * 32767 / 32768))
+        np.testing.assert_array_equal(pcm, int(4096 * 2.5 * 32767 / 32768))
         np.testing.assert_array_equal(result, 0.125)
 
     def test_overflow_before_or_after_trigger_rejects_partial_audio(self):
