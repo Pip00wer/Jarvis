@@ -70,11 +70,12 @@ propre en veille/pause) et capture `ValueError` en mode `--console`
 implémentés, testés automatiquement avec mocks et sortie virtuelle
 `pygame-ce`, et fonctionnement confirmé par l'utilisateur ;
 optimisation des tokens prompt/outils et de la gestion mémoire conversationnelle
-(prompt + 17 outils réduits de 3 853 à 2 440 tokens Qwen3, réserve ramenée à
-2 816, estimation d'historique calibrée à 1 token / 2 octets UTF-8 + 24 et
-fenêtre à 8 tours) implémentée et validée par tests unitaires, benchmark
-`qwen3:8b` (18/18, médiane 0,26 s) et 12 tests d'intégration Qwen3 réels
-(outils simulés, incluant `manage_timer` et la session longue de 30 demandes) ;
+(PR #26 : compaction prompt/docstrings et fenêtre à 8 tours, puis regroupement
+en 8 outils avec `manage_notes`/`manage_tasks` ramenant le prompt de 3 853 à
+2 238 tokens Qwen3, réserve à 2 560, et ajout d'un fast-path déterministe
+0 token avant Ollama dans `fast_path.py`) implémentée et validée par tests
+unitaires, benchmark `qwen3:8b` (18/18, médiane 0,26 s) et 12 tests
+d'intégration Qwen3 réels (outils simulés, session longue à 2 749 tokens max) ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -135,12 +136,13 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Un échec TTS stoppe l'interaction au lieu de continuer silencieusement.
   Les erreurs fatales renvoient le code 1 ; `Ctrl+C` termine avec nettoyage.
   Le client HTTP Ollama et le mixer sont fermés en sortie.
-- Dix-sept outils exposés au modèle : ouverture d'application, heure courante,
-  ajout/lecture/recherche/suppression d'une note, ajout d'une tâche,
-  programme du jour, consultation par date, liste des tâches, achèvement,
-  historique des tâches terminées et suppression d'une tâche.
-  S'y ajoutent le contrôle du volume général, du volume par application,
-  les commandes de lecture Windows et les minuteurs locaux en mémoire (`manage_timer`).
+- Huit outils exposés au modèle : `open_application`, `get_current_time`,
+  `manage_notes` (`add`/`recent`/`search`/`delete`), `manage_tasks`
+  (`add`/`today`/`list`/`for_date`/`complete`/`completed`/`delete`),
+  `control_volume`, `control_app_volume`, `control_playback` et `manage_timer`.
+  Un fast-path déterministe ([fast_path.py](src/jarvis/fast_path.py)) traite
+  avant Ollama (0 token) les commandes courtes exactes (heure, lecture, volume
+  général, minuteurs simples) hors réponses de suivi.
   Une liste d'autorisation indépendante du modèle contrôle les noms, les
   arguments attendus et leurs types avant exécution. Les outils inconnus,
   arguments invalides et exceptions sont signalés et conservés dans l'historique.
@@ -190,7 +192,7 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   sur la sortie par défaut, sans toucher au volume général. Une ambiguïté
   entre exécutables différents ou une application absente n'entraîne aucun réglage.
 - Historique limité à 8 demandes au maximum et à un budget de taille.
-  Contexte Ollama explicite de 8 192 tokens, réserve système/outils de 2 816,
+  Contexte Ollama explicite de 8 192 tokens, réserve système/outils de 2 560,
   réponse de 512 ; les messages restants sont estimés à 1 token pour 2 octets
   JSON UTF-8 avec 24 de marge par message. Suppression des anciens tours complets
   sans séparer leurs échanges d'outils ; consignes, demande en cours et
@@ -1828,6 +1830,67 @@ Limites restantes : le test d'expiration 60 s (`test_real_model_unloads_while_li
 et les essais au microphone physique n'ont pas été relancés dans ce lot ; les
 validations vocales réelles (qualité de compréhension en usage continu et wake
 word) restent à faire dans le lot suivant.
+
+## Regroupement d'outils (`manage_notes`, `manage_tasks`) et fast-path 0 token — 29 novembre 2026
+
+Branche `perf/grouped-tools-fastpath` (après fusion de la PR #26), sans nouvelle
+dépendance Python :
+
+- [notes.py](src/jarvis/tools/notes.py) et [main.py](src/jarvis/main.py) :
+  regroupement des 11 outils notes/tâches en **2 façades** (`manage_notes` et
+  `manage_tasks`, ramenant le total de **17 à 8 outils** exposés au modèle),
+  tout en conservant intactes les fonctions métier unitaires dans `notes.py`
+  (réutilisables pour la future GUI et les tests). Toutes les protections
+  existantes sont préservées : confirmation vocale obligatoire avant suppression
+  (jamais contrôlable par le modèle), refus des actions/suppressions groupées,
+  provenance exacte du contenu/date/sélecteur, déduplication par demande et
+  écoute de suivi automatique si la date manque lors d'un ajout de tâche.
+- [fast_path.py](src/jarvis/fast_path.py) et [main.py](src/jarvis/main.py) :
+  ajout d'un **fast-path déterministe avant Ollama (0 token)** exécutant
+  directement l'outil local sur correspondance stricte de la phrase complète
+  normalisée (heure, lecture multimédia, volume général Windows sans application
+  nommée, minuteurs simples sans libellé). Négations, explications, applications
+  ciblées, valeurs hors bornes et réponses de suivi (`awaiting_reply`) restent
+  systématiquement déléguées à Qwen3.
+- [config.py](src/jarvis/config.py) : `SYSTEM_TOOLS_TOKEN_BUDGET` ramené de
+  `2816` à **`2560`** (~322 tokens de marge au-dessus des 2 238 tokens mesurés).
+- [benchmark_models.py](src/jarvis/benchmark_models.py),
+  [test_fast_path.py](tests/test_fast_path.py),
+  [test_notes.py](tests/test_notes.py),
+  [test_main.py](tests/test_main.py),
+  [test_media.py](tests/test_media.py),
+  [test_benchmark_models.py](tests/test_benchmark_models.py) et
+  [test_local_models.py](tests/test_local_models.py) : suite adaptée aux 8
+  outils et couvrant le fast-path (correspondances exactes, garde-fous négations
+  / applications / hors bornes, exécution sans appel Ollama et non-interception
+  en suivi).
+
+Mesures réelles cumulées sur `qwen3:8b` (`num_ctx=8192`, `think=False`,
+`temperature=0`, `seed=42`) :
+
+| Étape | Outils | Tokens schémas | Total prompt vierge | Max session 30 demandes | Benchmark 18 cas |
+|---|---:|---:|---:|---:|---|
+| Baseline initiale (avant PR #26) | 17 | 1 967 | 3 853 | 4 019 (16 outils) | 18/18, médiane 0,38 s |
+| Après PR #26 (compaction) | 17 | 1 387 | 2 440 | 2 943 | 18/18, médiane 0,26 s |
+| **Après regroupement + fast-path** | **8** | **1 070** (-45,6 %) | **2 238** (-41,9 %) | **2 749** (-31,6 %) | **18/18, médiane 0,26 s** (+ 0 token sur fast-path) |
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+  **342 tests découverts, 319 réussis, 23 intégrations ignorées** (aucun
+  `ResourceWarning`).
+- `uv run --offline --no-sync python -m jarvis.benchmark_models --models qwen3:8b --repeats 1` :
+  **18/18 routage, 18/18 arguments**, médiane **0,26 s**, max 1,09 s.
+- `JARVIS_TEST_OLLAMA=1` sur les 12 tests de `LocalNotesOllamaTests` dans
+  [test_local_models.py](tests/test_local_models.py) : **12/12 réussis**
+  (outils simulés, aucune action Windows réelle ; fast-path neutralisé dans les
+  tests de routage LLM pour continuer à vérifier `qwen3:8b` lui-même ; session
+  longue de 30 demandes à 2 749 tokens max).
+- `uv run --offline --no-sync python -m compileall -q src tests` et
+  `git diff --check` : réussis.
+
+Limites restantes : essais vocaux au microphone physique (boucle vocale, wake
+word, transcription Whisper et réactivité fast-path à froid après 60 s de veille)
+et test d'expiration 60 s d'Ollama non relancés dans ce lot.
 
 ## Essais matériels rapportés par l'utilisateur
 

@@ -105,3 +105,57 @@ class NotesTests(TestCase):
         self.path.parent.write_text("not a directory", encoding="utf-8")
         with self.assertRaises(OSError):
             notes.add_note("test")
+
+    def test_manage_notes_and_tasks_dispatch_and_validate_arguments(self):
+        confirm = lambda _desc: True
+        self.assertIn(
+            "Note 1 enregistrée : acheter du café",
+            notes.manage_notes("add", content="acheter du café", confirm=confirm),
+        )
+        self.assertIn("acheter du café", notes.manage_notes("recent", confirm=confirm))
+        self.assertIn("acheter du café", notes.manage_notes("search", query="cafe", confirm=confirm))
+        self.assertEqual(
+            notes.manage_notes("delete", selector="1", confirm=confirm),
+            "Note 1 supprimée.",
+        )
+
+        self.assertIn(
+            "Tâche 1 prévue le",
+            notes.manage_tasks("add", content="appeler Lucie", due_date="aujourd'hui", confirm=confirm),
+        )
+        self.assertIn("appeler Lucie", notes.manage_tasks("today", confirm=confirm))
+        self.assertIn("appeler Lucie", notes.manage_tasks("list", offset=0, confirm=confirm))
+        self.assertIn("appeler Lucie", notes.manage_tasks("for_date", due_date="aujourd'hui", confirm=confirm))
+        self.assertIn("terminée", notes.manage_tasks("complete", selector="Lucie", confirm=confirm))
+        self.assertIn("appeler Lucie", notes.manage_tasks("completed", offset=0, confirm=confirm))
+        self.assertEqual(
+            notes.manage_tasks("delete", selector="1", confirm=confirm),
+            "Tâche 1 supprimée.",
+        )
+
+        for kwargs in (
+            {"action": "unknown"},
+            {"action": "add", "content": ""},
+            {"action": "add", "content": "ok", "query": "interdit"},
+            {"action": "recent", "selector": "1"},
+            {"action": "search", "query": ""},
+            {"action": "delete", "selector": ""},
+        ):
+            with self.subTest(note_kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    notes.validate_note_arguments(**kwargs)
+
+        for kwargs in (
+            {"action": "unknown"},
+            {"action": "add", "content": "x", "due_date": "bientôt"},
+            {"action": "add", "content": "x", "due_date": "demain", "offset": 5},
+            {"action": "today", "offset": 5},
+            {"action": "list", "offset": True},
+            {"action": "list", "offset": -1},
+            {"action": "for_date", "due_date": ""},
+            {"action": "complete", "selector": ""},
+            {"action": "delete", "selector": "", "content": "interdit"},
+        ):
+            with self.subTest(task_kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    notes.validate_task_arguments(**kwargs)

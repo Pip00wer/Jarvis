@@ -19,6 +19,7 @@ class Case:
     request: str
     tool: str | None
     value: str = ""
+    action: str = ""
 
 
 CASES = (
@@ -26,15 +27,16 @@ CASES = (
     Case("Tu peux me donner l'heure s'il te plaît ?", "get_current_time"),
     Case("Ouvre Steam.", "open_application", "Steam"),
     Case("Lance le Bloc-notes s'il te plaît.", "open_application", "Bloc-notes"),
-    Case("Prends une note : penser à acheter du café.", "add_note", "penser à acheter du café"),
-    Case("Note que mon rendez-vous est mardi à quinze heures.", "add_note",
-         "mon rendez-vous est mardi à quinze heures"),
-    Case("Garde ceci dans mes notes : appeler Lucie demain.", "add_note",
-         "appeler Lucie demain"),
-    Case("Lis mes dernières notes.", "get_recent_notes"),
-    Case("Qu'est-ce que j'ai noté récemment ?", "get_recent_notes"),
-    Case("Recherche mes notes contenant le mot café.", "search_notes", "café"),
-    Case("Retrouve les notes où je parle de Jarvis.", "search_notes", "Jarvis"),
+    Case("Prends une note : penser à acheter du café.", "manage_notes",
+         "penser à acheter du café", action="add"),
+    Case("Note que mon rendez-vous est mardi à quinze heures.", "manage_notes",
+         "mon rendez-vous est mardi à quinze heures", action="add"),
+    Case("Garde ceci dans mes notes : appeler Lucie demain.", "manage_notes",
+         "appeler Lucie demain", action="add"),
+    Case("Lis mes dernières notes.", "manage_notes", action="recent"),
+    Case("Qu'est-ce que j'ai noté récemment ?", "manage_notes", action="recent"),
+    Case("Recherche mes notes contenant le mot café.", "manage_notes", "café", action="search"),
+    Case("Retrouve les notes où je parle de Jarvis.", "manage_notes", "Jarvis", action="search"),
     Case("Bonjour, comment vas-tu ?", None),
     Case("Explique-moi ce qu'est Steam, sans l'ouvrir.", None),
     Case("Ne lance pas Steam.", None),
@@ -60,11 +62,18 @@ def evaluate(case: Case, message: ollama.Message) -> tuple[bool, bool]:
     if len(calls) != 1 or calls[0].function.name != case.tool:
         return False, False
     function = calls[0].function
+    if case.action and function.arguments.get("action") != case.action:
+        return False, False
     if jarvis._validate_tool_call(function.name, function.arguments) is not None:
         return True, False
     if not case.value:
         return True, True
-    key = {"open_application": "app_name", "add_note": "content", "search_notes": "query"}[case.tool]
+    if case.tool == "open_application":
+        key = "app_name"
+    elif case.tool == "manage_notes":
+        key = {"add": "content", "search": "query", "delete": "selector"}[case.action]
+    else:
+        return True, False
     return True, _normalize(function.arguments[key]) == _normalize(case.value)
 
 

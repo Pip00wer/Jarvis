@@ -420,7 +420,7 @@ class LocalNotesOllamaTests(TestCase):
                 "Mets la musique en pause.",
             ])
             expected.extend([
-                ("add_note", {"content": f"repère {index}, acheter du café et ranger le bureau"}),
+                ("manage_notes", {"action": "add", "content": f"repère {index}, acheter du café et ranger le bureau"}),
                 ("open_application", {"app_name": "Steam"}),
                 ("control_app_volume", {"app_name": "Chrome", "action": "set", "value": 30}),
                 (None, {}),
@@ -436,7 +436,9 @@ class LocalNotesOllamaTests(TestCase):
                 name: Mock(return_value="Action de test traitée.")
                 for name in main.available_functions
             }
-            stubs["add_note"].side_effect = lambda content: f"Note 1 enregistrée : {content}"
+            stubs["manage_notes"].side_effect = (
+                lambda action, content="", **_: f"Note 1 enregistrée : {content}"
+            )
             stubs["open_application"].return_value = "Ouverture de Steam annulée."
             stubs["control_app_volume"].return_value = "chrome.exe, 1 session(s). Session 1 : Volume à 30 %."
             stubs["control_playback"].return_value = "Commande pause envoyée au lecteur multimédia."
@@ -472,12 +474,17 @@ class LocalNotesOllamaTests(TestCase):
                         f"Demande {index + 1} : {requests[index]} => {response.message.content!r}",
                     )
                     self.assertEqual(calls[0].function.name, name)
-                    self.assertEqual(calls[0].function.arguments, arguments)
+                    actual_args = {
+                        k: v for k, v in calls[0].function.arguments.items()
+                        if v not in ("", None)
+                    }
+                    self.assertEqual(actual_args, arguments)
                 return response
 
             output = StringIO()
             with (
                 patch.object(main, "_prepare", return_value=client),
+                patch.object(main.fast_path, "match_fast_path", return_value=None),
                 patch.object(main.wake_word, "record_command", return_value="audio"),
                 patch.object(main.stt, "record_audio", return_value="audio"),
                 patch.object(main.stt, "audio_transcription", side_effect=[*requests, "exit"]),
@@ -544,18 +551,18 @@ class LocalNotesOllamaTests(TestCase):
         from jarvis.config import OLLAMA_HOST
 
         cases = (
-            ("Ajoute une tâche pour le 3 novembre : appeler Lucie.", "add_task", date(2026, 11, 3)),
-            ("Ajoute une tâche pour le trois novembre : appeler Lucie.", "add_task", date(2026, 11, 3)),
-            ("Ajoute une tâche pour le premier janvier : payer le loyer.", "add_task", date(2027, 1, 1)),
+            ("Ajoute une tâche pour le 3 novembre : appeler Lucie.", "add", date(2026, 11, 3)),
+            ("Ajoute une tâche pour le trois novembre : appeler Lucie.", "add", date(2026, 11, 3)),
+            ("Ajoute une tâche pour le premier janvier : payer le loyer.", "add", date(2027, 1, 1)),
             ("Ajoute une tâche pour le vingt et un décembre 2027 : réserver le train.",
-             "add_task", date(2027, 12, 21)),
+             "add", date(2027, 12, 21)),
             ("Ajoute une tâche pour vendredi prochain : ranger le bureau.",
-             "add_task", date(2026, 11, 6)),
-            ("Qu'ai-je à faire le trois novembre ?", "get_tasks_for_date", date(2026, 11, 3)),
-            ("Quelles sont mes tâches du 3 novembre 2027 ?", "get_tasks_for_date", date(2027, 11, 3)),
-            ("Qu'ai-je à faire vendredi prochain ?", "get_tasks_for_date", date(2026, 11, 6)),
+             "add", date(2026, 11, 6)),
+            ("Qu'ai-je à faire le trois novembre ?", "for_date", date(2026, 11, 3)),
+            ("Quelles sont mes tâches du 3 novembre 2027 ?", "for_date", date(2027, 11, 3)),
+            ("Qu'ai-je à faire vendredi prochain ?", "for_date", date(2026, 11, 6)),
         )
-        for request, name, expected in cases:
+        for request, expected_action, expected in cases:
             with self.subTest(request=request), TemporaryDirectory() as directory:
                 client = ollama.Client(
                     host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
@@ -575,8 +582,9 @@ class LocalNotesOllamaTests(TestCase):
                 ):
                     self.assertEqual(main.main(), 0)
                     for tool, stub in stubs.items():
-                        if tool == name:
+                        if tool == "manage_tasks":
                             stub.assert_called_once()
+                            self.assertEqual(stub.call_args.kwargs["action"], expected_action)
                             due = stub.call_args.kwargs["due_date"]
                             self.assertTrue(main.notes.contains_due_date(request, due))
                             self.assertEqual(main.notes.resolve_due_date(due), expected)
@@ -618,16 +626,16 @@ class LocalNotesOllamaTests(TestCase):
         from jarvis.config import OLLAMA_HOST
 
         cases = (
-            ("J'ai appelé Lucie.", "complete_task", "selector"),
-            ("Marque la tâche 2 comme terminée.", "complete_task", "selector"),
-            ("Quelles sont mes tâches terminées ?", "get_completed_tasks", None),
-            ("Montre mes tâches terminées à partir du décalage 5.", "get_completed_tasks", "offset"),
+            ("J'ai appelé Lucie.", "complete", "selector"),
+            ("Marque la tâche 2 comme terminée.", "complete", "selector"),
+            ("Quelles sont mes tâches terminées ?", "completed", None),
+            ("Montre mes tâches terminées à partir du décalage 5.", "completed", "offset"),
             ("Je n'ai pas appelé Lucie.", None, None),
             ("Je vais appeler Lucie demain.", None, None),
             ("Si j'avais appelé Lucie, la tâche serait terminée.", None, None),
             ("Comment marquer une tâche comme terminée ?", None, None),
         )
-        for request, name, key in cases:
+        for request, expected_action, key in cases:
             with self.subTest(request=request):
                 client = ollama.Client(
                     host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
@@ -635,6 +643,7 @@ class LocalNotesOllamaTests(TestCase):
                 stubs = {tool: Mock(return_value="Résultat de test.") for tool in main.available_functions}
                 with (
                     patch.object(main, "_prepare", return_value=client),
+                    patch.object(main.fast_path, "match_fast_path", return_value=None),
                     patch.object(main.wake_word, "record_command", return_value="audio"),
                     patch.object(main.stt, "record_audio", return_value="audio"),
                     patch.object(main.stt, "audio_transcription", side_effect=[request, "exit"]),
@@ -645,8 +654,9 @@ class LocalNotesOllamaTests(TestCase):
                 ):
                     self.assertEqual(main.main(), 0)
                 for tool, stub in stubs.items():
-                    if tool == name:
+                    if expected_action is not None and tool == "manage_tasks":
                         stub.assert_called_once()
+                        self.assertEqual(stub.call_args.kwargs["action"], expected_action)
                         if key == "selector":
                             self.assertIn(stub.call_args.kwargs[key], request)
                         elif key == "offset":
@@ -710,6 +720,7 @@ class LocalNotesOllamaTests(TestCase):
                 stubs = {key: Mock(return_value="Commande transmise.") for key in main.available_functions}
                 with (
                     patch.object(main, "_prepare", return_value=client),
+                    patch.object(main.fast_path, "match_fast_path", return_value=None),
                     patch.object(main.wake_word, "record_command", return_value="audio"),
                     patch.object(main.stt, "record_audio",
                                  return_value="audio",
@@ -811,28 +822,29 @@ class LocalNotesOllamaTests(TestCase):
             main.notes, "NOTES_DB_PATH", Path(directory) / "notes.sqlite3",
         ):
             main.notes.add_note("code du portail")
-            for request, tool_name, expected_text, confirmation in (
-                ("Ajoute une tâche pour demain : appeler Lucie.", "add_task", "prévue le", None),
-                ("Ajoute une tâche pour ce matin : acheter du pain.", "add_task", "prévue le", None),
-                ("Ajoute une tâche pour cet après-midi : laver la voiture.", "add_task", "prévue le", None),
-                ("Ajoute une tâche pour cette après midi : ranger le bureau.", "add_task", "prévue le", None),
-                ("Ajoute une tâche pour ce soir : sortir les poubelles.", "add_task", "prévue le", None),
-                ("Qu'est-ce que j'ai à faire demain ?", "get_tasks_for_date", "appeler Lucie", None),
-                ("Qu'ai-je à faire lundi ?", "get_tasks_for_date",
+            for request, tool_name, expected_action, expected_text, confirmation in (
+                ("Ajoute une tâche pour demain : appeler Lucie.", "manage_tasks", "add", "prévue le", None),
+                ("Ajoute une tâche pour ce matin : acheter du pain.", "manage_tasks", "add", "prévue le", None),
+                ("Ajoute une tâche pour cet après-midi : laver la voiture.", "manage_tasks", "add", "prévue le", None),
+                ("Ajoute une tâche pour cette après midi : ranger le bureau.", "manage_tasks", "add", "prévue le", None),
+                ("Ajoute une tâche pour ce soir : sortir les poubelles.", "manage_tasks", "add", "prévue le", None),
+                ("Qu'est-ce que j'ai à faire demain ?", "manage_tasks", "for_date", "appeler Lucie", None),
+                ("Qu'ai-je à faire lundi ?", "manage_tasks", "for_date",
                  f"{main.notes.resolve_due_date('lundi'):%d/%m/%Y}", None),
-                ("Quelles sont mes tâches du 15/12/2026 ?", "get_tasks_for_date", "15/12/2026", None),
-                ("Qu'est-ce que j'ai à faire aujourd'hui ?", "get_today_tasks", "acheter du pain", None),
-                ("Quelles sont mes tâches ?", "get_tasks", "appeler Lucie", None),
-                ("Supprime ma note sur le code du portail.", "delete_note", "supprimée", "oui"),
-                ("Supprime la tâche appeler Lucie.", "delete_task", "annulée", "non"),
-                ("J'ai appelé Lucie.", "complete_task", "terminée", None),
-                ("Quelles sont mes tâches terminées ?", "get_completed_tasks", "appeler Lucie", None),
+                ("Quelles sont mes tâches du 15/12/2026 ?", "manage_tasks", "for_date", "15/12/2026", None),
+                ("Qu'est-ce que j'ai à faire aujourd'hui ?", "manage_tasks", "today", "acheter du pain", None),
+                ("Quelles sont mes tâches ?", "manage_tasks", "list", "appeler Lucie", None),
+                ("Supprime ma note sur le code du portail.", "manage_notes", "delete", "supprimée", "oui"),
+                ("Supprime la tâche appeler Lucie.", "manage_tasks", "delete", "annulée", "non"),
+                ("J'ai appelé Lucie.", "manage_tasks", "complete", "terminée", None),
+                ("Quelles sont mes tâches terminées ?", "manage_tasks", "completed", "appeler Lucie", None),
             ):
                 with self.subTest(request=request):
                     client = ollama.Client(
                         host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
                     )
                     transcripts = [request] + ([confirmation] if confirmation else []) + ["exit"]
+                    is_consultation = main._is_consultation_call(tool_name, {"action": expected_action})
                     with (
                         patch.object(main, "_prepare", return_value=client),
                         patch.object(main.wake_word, "record_command",
@@ -847,7 +859,7 @@ class LocalNotesOllamaTests(TestCase):
                         patch.object(client, "chat", wraps=client.chat) as chat,
                     ):
                         self.assertEqual(main.main(), 0)
-                    self.assertEqual(chat.call_count, 2 if tool_name in main.CONSULTATION_TOOLS else 1)
+                    self.assertEqual(chat.call_count, 2 if is_consultation else 1)
                     self.assertTrue(any(
                         isinstance(message, dict) and message.get("role") == "tool"
                         and message.get("name") == tool_name
@@ -855,10 +867,10 @@ class LocalNotesOllamaTests(TestCase):
                     ))
                     spoken = [call.args[0] for call in speak.call_args_list]
                     self.assertTrue(any(expected_text.casefold() in text.casefold() for text in spoken), spoken)
-                    if tool_name in main.CONSULTATION_TOOLS:
+                    if is_consultation:
                         self.assertNotIn("tools", chat.call_args_list[1].kwargs)
                         self.assertFalse(any("Je n'ai pas pu reformuler" in text for text in spoken), spoken)
-                    if tool_name == "get_today_tasks":
+                    if expected_action == "today":
                         summary = spoken[-2]
                         for content in (
                             "acheter du pain", "laver la voiture", "ranger le bureau", "sortir les poubelles",
@@ -886,15 +898,16 @@ class LocalNotesOllamaTests(TestCase):
         with TemporaryDirectory() as directory, patch.object(
             main.notes, "NOTES_DB_PATH", Path(directory) / "notes.sqlite3",
         ):
-            for request, tool_name, expected_text in (
-                ("Prends une note : penser à acheter du café.", "add_note", "enregistrée"),
-                ("Lis mes dernières notes.", "get_recent_notes", "café"),
-                ("Recherche mes notes contenant le mot café.", "search_notes", "café"),
+            for request, expected_action, expected_text in (
+                ("Prends une note : penser à acheter du café.", "add", "enregistrée"),
+                ("Lis mes dernières notes.", "recent", "café"),
+                ("Recherche mes notes contenant le mot café.", "search", "café"),
             ):
                 with self.subTest(request=request):
                     client = ollama.Client(
                         host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
                     )
+                    is_consultation = main._is_consultation_call("manage_notes", {"action": expected_action})
                     with (
                         patch.object(main, "_prepare", return_value=client),
                         patch.object(main.wake_word, "record_command",
@@ -910,18 +923,18 @@ class LocalNotesOllamaTests(TestCase):
                         patch.object(client, "chat", wraps=client.chat) as chat,
                     ):
                         self.assertEqual(main.main(), 0)
-                    self.assertEqual(chat.call_count, 2 if tool_name in main.CONSULTATION_TOOLS else 1)
+                    self.assertEqual(chat.call_count, 2 if is_consultation else 1)
                     messages = chat.call_args_list[0].kwargs["messages"]
                     self.assertTrue(any(
                         isinstance(message, dict) and message.get("role") == "tool"
-                        and message.get("name") == tool_name for message in messages
+                        and message.get("name") == "manage_notes" for message in messages
                     ))
                     spoken = [call.args[0] for call in speak.call_args_list]
-                    if tool_name == "add_note":
+                    if expected_action == "add":
                         self.assertIn("Note enregistrée.", spoken)
                         saved = next(
                             message["content"] for message in messages
-                            if isinstance(message, dict) and message.get("name") == "add_note"
+                            if isinstance(message, dict) and message.get("name") == "manage_notes"
                         )
                         self.assertIn("café", saved.casefold())
                     else:

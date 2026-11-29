@@ -674,35 +674,41 @@ class ToolValidationTests(TestCase):
             ("open_application", {"app_name": True}),
             ("open_application", {"app_name": "Test", "confirm": True}),
             ("get_current_time", {"extra": 1}),
-            ("add_note", {}), ("add_note", {"content": " "}),
-            ("add_note", {"content": False}),
-            ("add_note", {"content": "a" * 1001}),
-            ("add_note", {"content": "test", "path": r"C:\test.db"}),
-            ("get_recent_notes", {"limit": 100}),
-            ("search_notes", {"query": None}),
-            ("search_notes", {"query": ""}),
-            ("search_notes", {"query": "a" * 201}),
-            ("add_task", {"content": "test", "due_date": True}),
-            ("add_task", {"content": "", "due_date": "demain"}),
-            ("add_task", {"content": "test", "due_date": "bientôt"}),
-            ("delete_note", {"selector": True}),
-            ("delete_task", {"selector": 1}),
-            ("complete_task", {"selector": True}),
-            ("complete_task", {"selector": ""}),
-            ("complete_task", {"selector": "1", "confirmed": True}),
-            ("get_completed_tasks", {"offset": True}),
-            ("get_completed_tasks", {"offset": -1}),
-            ("get_completed_tasks", {"extra": 1}),
-            ("delete_note", {"selector": "1", "confirm": True}),
-            ("delete_task", {"selector": "1", "confirmed": True}),
-            ("get_today_tasks", {"date": "demain"}),
-            ("get_tasks", {"offset": True}),
-            ("get_tasks", {"offset": -1}),
-            ("get_tasks_for_date", {}),
-            ("get_tasks_for_date", {"due_date": True}),
-            ("get_tasks_for_date", {"due_date": "bientôt"}),
-            ("get_tasks_for_date", {"due_date": "demain", "offset": True}),
-            ("get_tasks_for_date", {"due_date": "demain", "extra": 1}),
+            ("manage_notes", {}),
+            ("manage_notes", {"action": "unknown"}),
+            ("manage_notes", {"action": "add", "content": " "}),
+            ("manage_notes", {"action": "add", "content": False}),
+            ("manage_notes", {"action": "add", "content": "a" * 1001}),
+            ("manage_notes", {"action": "add", "content": "test", "path": r"C:\test.db"}),
+            ("manage_notes", {"action": "recent", "limit": 100}),
+            ("manage_notes", {"action": "recent", "content": "interdit"}),
+            ("manage_notes", {"action": "search", "query": None}),
+            ("manage_notes", {"action": "search", "query": ""}),
+            ("manage_notes", {"action": "search", "query": "a" * 201}),
+            ("manage_notes", {"action": "delete", "selector": True}),
+            ("manage_notes", {"action": "delete", "selector": "1", "confirm": True}),
+            ("manage_tasks", {}),
+            ("manage_tasks", {"action": "unknown"}),
+            ("manage_tasks", {"action": "add", "content": "test", "due_date": True}),
+            ("manage_tasks", {"action": "add", "content": "", "due_date": "demain"}),
+            ("manage_tasks", {"action": "add", "content": "test", "due_date": "bientôt"}),
+            ("manage_tasks", {"action": "delete", "selector": 1}),
+            ("manage_tasks", {"action": "delete", "selector": "1", "confirmed": True}),
+            ("manage_tasks", {"action": "complete", "selector": True}),
+            ("manage_tasks", {"action": "complete", "selector": ""}),
+            ("manage_tasks", {"action": "complete", "selector": "1", "confirmed": True}),
+            ("manage_tasks", {"action": "completed", "offset": True}),
+            ("manage_tasks", {"action": "completed", "offset": -1}),
+            ("manage_tasks", {"action": "completed", "extra": 1}),
+            ("manage_tasks", {"action": "today", "date": "demain"}),
+            ("manage_tasks", {"action": "today", "offset": 5}),
+            ("manage_tasks", {"action": "list", "offset": True}),
+            ("manage_tasks", {"action": "list", "offset": -1}),
+            ("manage_tasks", {"action": "for_date"}),
+            ("manage_tasks", {"action": "for_date", "due_date": True}),
+            ("manage_tasks", {"action": "for_date", "due_date": "bientôt"}),
+            ("manage_tasks", {"action": "for_date", "due_date": "demain", "offset": True}),
+            ("manage_tasks", {"action": "for_date", "due_date": "demain", "extra": 1}),
         ):
             with self.subTest(name=name, arguments=arguments):
                 self.assertIsNotNone(main_module._validate_tool_call(name, arguments))
@@ -710,36 +716,37 @@ class ToolValidationTests(TestCase):
     def test_accepts_only_expected_arguments(self):
         self.assertIsNone(main_module._validate_tool_call("open_application", {"app_name": "Test"}))
         self.assertIsNone(main_module._validate_tool_call("get_current_time", {}))
-        self.assertIsNone(main_module._validate_tool_call("add_note", {"content": "a" * 1000}))
-        self.assertIsNone(main_module._validate_tool_call("get_recent_notes", {}))
-        self.assertIsNone(main_module._validate_tool_call("search_notes", {"query": "a" * 200}))
-        self.assertIsNone(main_module._validate_tool_call("add_task", {
-            "content": "appeler Lucie", "due_date": "demain",
+        self.assertIsNone(main_module._validate_tool_call("manage_notes", {"action": "add", "content": "a" * 1000}))
+        self.assertIsNone(main_module._validate_tool_call("manage_notes", {"action": "recent"}))
+        self.assertIsNone(main_module._validate_tool_call("manage_notes", {"action": "recent", "content": "", "query": "", "selector": ""}))
+        self.assertIsNone(main_module._validate_tool_call("manage_notes", {"action": "search", "query": "a" * 200}))
+        self.assertIsNone(main_module._validate_tool_call("manage_notes", {"action": "delete", "selector": "1"}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {
+            "action": "add", "content": "appeler Lucie", "due_date": "demain",
         }))
-        self.assertIsNone(main_module._validate_tool_call("get_today_tasks", {}))
-        self.assertIsNone(main_module._validate_tool_call("get_tasks", {}))
-        self.assertIsNone(main_module._validate_tool_call("get_tasks", {"offset": 5}))
-        self.assertIsNone(main_module._validate_tool_call("get_tasks_for_date", {"due_date": "demain"}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {"action": "today"}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {"action": "list"}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {"action": "list", "offset": 5}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {"action": "for_date", "due_date": "demain"}))
         self.assertIsNone(main_module._validate_tool_call(
-            "get_tasks_for_date", {"due_date": "lundi", "offset": 5},
+            "manage_tasks", {"action": "for_date", "due_date": "lundi", "offset": 5},
         ))
-        self.assertIsNone(main_module._validate_tool_call("delete_note", {"selector": "1"}))
-        self.assertIsNone(main_module._validate_tool_call("delete_task", {"selector": "Lucie"}))
-        self.assertIsNone(main_module._validate_tool_call("complete_task", {"selector": "Lucie"}))
-        self.assertIsNone(main_module._validate_tool_call("get_completed_tasks", {}))
-        self.assertIsNone(main_module._validate_tool_call("get_completed_tasks", {"offset": 5}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {"action": "delete", "selector": "Lucie"}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {"action": "complete", "selector": "Lucie"}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {"action": "completed"}))
+        self.assertIsNone(main_module._validate_tool_call("manage_tasks", {"action": "completed", "offset": 5}))
 
 
 class ActionReplyTests(TestCase):
     def test_only_known_successes_are_shortened_without_another_model_call(self):
         cases = (
-            ("add_note", {}, "Note 8 enregistrée : acheter du café ?", "Note enregistrée."),
-            ("add_note", {}, "Note 8 enregistrée : première ligne\nseconde ligne", "Note enregistrée."),
-            ("add_task", {}, "Tâche 8 prévue le 19/11/2026 : acheter un cadeau à Paul",
+            ("manage_notes", {"action": "add"}, "Note 8 enregistrée : acheter du café ?", "Note enregistrée."),
+            ("manage_notes", {"action": "add"}, "Note 8 enregistrée : première ligne\nseconde ligne", "Note enregistrée."),
+            ("manage_tasks", {"action": "add"}, "Tâche 8 prévue le 19/11/2026 : acheter un cadeau à Paul",
              "Tâche prévue le 19/11/2026."),
-            ("complete_task", {}, "Tâche 8 terminée : acheter un cadeau à Paul", "Tâche terminée."),
-            ("delete_note", {}, "Note 8 supprimée.", "Note supprimée."),
-            ("delete_task", {}, "Tâche 8 supprimée.", "Tâche supprimée."),
+            ("manage_tasks", {"action": "complete"}, "Tâche 8 terminée : acheter un cadeau à Paul", "Tâche terminée."),
+            ("manage_notes", {"action": "delete"}, "Note 8 supprimée.", "Note supprimée."),
+            ("manage_tasks", {"action": "delete"}, "Tâche 8 supprimée.", "Tâche supprimée."),
             ("control_playback", {"action": "pause"},
              "Commande pause envoyée au lecteur multimédia.", "Commande pause envoyée."),
             ("control_playback", {"action": "next"},
@@ -769,22 +776,22 @@ class ActionReplyTests(TestCase):
 
     def test_errors_refusals_ambiguities_and_unrecognized_results_stay_exact(self):
         cases = (
-            ("complete_task", "Tâche 8 déjà terminée : appeler Lucie. Aucune modification."),
-            ("complete_task", "Plusieurs tâches correspondent. Quel numéro veux-tu terminer ?"),
-            ("complete_task", "Aucune tâche à faire correspondante ; aucune modification."),
-            ("delete_task", "Suppression de la tâche 8 annulée."),
-            ("delete_task", "Tâche modifiée ou déjà supprimée ; aucune suppression effectuée par cette demande."),
-            ("control_playback", "Erreur pendant l'exécution : accès refusé"),
-            ("control_app_volume", "Nom ambigu : chrome.exe, chromium.exe. Aucun réglage effectué."),
-            ("control_app_volume", "Aucune session audio disponible. Aucun réglage effectué."),
-            ("control_app_volume", "Erreur pendant l'exécution : des sessions ont pu être modifiées."),
-            ("control_app_volume", "chrome.exe, 2 session(s). Session 1 : Volume à 30 %."),
-            ("add_note", "Résultat inconnu."),
-            ("add_note", "Erreur : Note 8 enregistrée : test"),
+            ("manage_tasks", {"action": "complete"}, "Tâche 8 déjà terminée : appeler Lucie. Aucune modification."),
+            ("manage_tasks", {"action": "complete"}, "Plusieurs tâches correspondent. Quel numéro veux-tu terminer ?"),
+            ("manage_tasks", {"action": "complete"}, "Aucune tâche à faire correspondante ; aucune modification."),
+            ("manage_tasks", {"action": "delete"}, "Suppression de la tâche 8 annulée."),
+            ("manage_tasks", {"action": "delete"}, "Tâche modifiée ou déjà supprimée ; aucune suppression effectuée par cette demande."),
+            ("control_playback", {"action": "pause"}, "Erreur pendant l'exécution : accès refusé"),
+            ("control_app_volume", {"action": "change"}, "Nom ambigu : chrome.exe, chromium.exe. Aucun réglage effectué."),
+            ("control_app_volume", {"action": "change"}, "Aucune session audio disponible. Aucun réglage effectué."),
+            ("control_app_volume", {"action": "change"}, "Erreur pendant l'exécution : des sessions ont pu être modifiées."),
+            ("control_app_volume", {"action": "change"}, "chrome.exe, 2 session(s). Session 1 : Volume à 30 %."),
+            ("manage_notes", {"action": "add"}, "Résultat inconnu."),
+            ("manage_notes", {"action": "add"}, "Erreur : Note 8 enregistrée : test"),
         )
-        for name, result in cases:
+        for name, arguments, result in cases:
             with self.subTest(tool=name, result=result):
-                self.assertEqual(main_module._action_reply(name, {"action": "change"}, result), result)
+                self.assertEqual(main_module._action_reply(name, arguments, result), result)
 
     def test_consultations_and_already_short_volume_results_are_not_shortened(self):
         for name, arguments, result in (
@@ -792,8 +799,8 @@ class ActionReplyTests(TestCase):
             ("control_volume", {"action": "change"}, "Volume à 20 %."),
             ("control_app_volume", {"action": "get"},
              "chrome.exe, 2 session(s). Session 1 : Volume à 30 %. Session 2 : Volume à 10 %."),
-            ("get_tasks_for_date", {}, "Tâches du 19/11/2026 :\nTâche 8 : acheter un cadeau à Paul"),
-            ("get_completed_tasks", {}, "Tâche 8 terminée : acheter un cadeau à Paul"),
+            ("manage_tasks", {"action": "for_date"}, "Tâches du 19/11/2026 :\nTâche 8 : acheter un cadeau à Paul"),
+            ("manage_tasks", {"action": "completed"}, "Tâche 8 terminée : acheter un cadeau à Paul"),
             ("open_application", {}, "Ouverture de « Spotify » annulée : confirmation absente ou refusée."),
         ):
             with self.subTest(tool=name):
@@ -830,7 +837,7 @@ class NotesOrchestrationTests(TestCase):
         )
 
     def test_add_is_persistent_and_acknowledged_briefly_without_confirmation_or_follow_up(self):
-        self.respond_with_tools(self.tool_call("add_note", {"content": "café ?"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": "café ?"}))
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_called_once()
         main_module.tts.speak.assert_any_call("Note enregistrée.")
@@ -839,16 +846,12 @@ class NotesOrchestrationTests(TestCase):
         self.assertEqual(main_module.wake_word.record_command.call_count, 2)
         tool_names = {function.__name__ for function in self.client.chat.call_args.kwargs["tools"]}
         self.assertEqual(tool_names, {
-            "open_application", "get_current_time", "add_note", "get_recent_notes", "search_notes",
-            "delete_note", "add_task", "get_today_tasks", "get_tasks", "get_tasks_for_date", "delete_task",
-            "control_volume", "control_playback",
-            "control_app_volume",
-            "complete_task", "get_completed_tasks",
-            "manage_timer",
+            "open_application", "get_current_time", "manage_notes", "manage_tasks",
+            "control_volume", "control_playback", "control_app_volume", "manage_timer",
         })
         tool_result = next(
             message["content"] for message in self.client.chat.call_args.kwargs["messages"]
-            if isinstance(message, dict) and message.get("name") == "add_note"
+            if isinstance(message, dict) and message.get("name") == "manage_notes"
         )
         self.assertEqual(tool_result, "Note 1 enregistrée : café ?")
 
@@ -856,8 +859,8 @@ class NotesOrchestrationTests(TestCase):
         main_module.notes.add_task("appeler Lucie", "demain")
         main_module.stt.audio_transcription.side_effect = ["J'ai appelé Lucie.", "exit"]
         self.respond_with_tools(
-            self.tool_call("complete_task", {"selector": "Lucie"}),
-            self.tool_call("complete_task", {"selector": "Lucie"}),
+            self.tool_call("manage_tasks", {"action": "complete", "selector": "Lucie"}),
+            self.tool_call("manage_tasks", {"action": "complete", "selector": "Lucie"}),
         )
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_called_once()
@@ -903,30 +906,30 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = [
             "Ajoute une tâche pour le trois novembre : appeler Lucie.", "exit",
         ]
-        self.respond_with_tools(self.tool_call("add_task", {
-            "content": "appeler Lucie", "due_date": "3 novembre",
+        self.respond_with_tools(self.tool_call("manage_tasks", {
+            "action": "add", "content": "appeler Lucie", "due_date": "3 novembre",
         }))
         self.assertEqual(main_module.main(), 0)
         self.assertIn("appeler Lucie", main_module.notes.get_tasks_for_date("le trois novembre"))
 
     def test_truncated_dates_or_invented_dates_are_not_executed(self):
-        for tool in ("add_task", "get_tasks_for_date"):
+        for action in ("add", "for_date"):
             for source, proposed in (("vendredi prochain", "vendredi"),
                                      ("le 3 novembre 2027", "3 novembre"),
                                      ("le trois novembre", "2026-11-03")):
-                with self.subTest(tool=tool, source=source):
+                with self.subTest(action=action, source=source):
                     request = (
                         f"Ajoute une tâche pour {source} : appeler Lucie."
-                        if tool == "add_task" else f"Qu'ai-je à faire {source} ?"
+                        if action == "add" else f"Qu'ai-je à faire {source} ?"
                     )
                     main_module.stt.audio_transcription.side_effect = [request, "exit"]
-                    arguments = {"due_date": proposed}
-                    if tool == "add_task":
+                    arguments = {"action": action, "due_date": proposed}
+                    if action == "add":
                         arguments["content"] = "appeler Lucie"
-                    self.respond_with_tools(self.tool_call(tool, arguments))
-                    with patch.dict(main_module.available_functions, {tool: Mock()}) as tools:
+                    self.respond_with_tools(self.tool_call("manage_tasks", arguments))
+                    with patch.dict(main_module.available_functions, {"manage_tasks": Mock()}) as tools:
                         self.assertEqual(main_module.main(), 0)
-                        tools[tool].assert_not_called()
+                        tools["manage_tasks"].assert_not_called()
 
     def test_completion_ambiguity_opens_follow_up_and_accepts_explicit_number(self):
         main_module.notes.add_task("appeler Lucie", "demain")
@@ -934,7 +937,7 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = ["J'ai appelé Lucie.", "1", "exit"]
         self.client.chat.side_effect = [
             SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
-                self.tool_call("complete_task", {"selector": selector}),
+                self.tool_call("manage_tasks", {"action": "complete", "selector": selector}),
             ])) for selector in ("Lucie", "1")
         ]
         self.assertEqual(main_module.main(), 0)
@@ -948,10 +951,10 @@ class NotesOrchestrationTests(TestCase):
                                   ("Termine toutes mes tâches Lucie.", "Lucie")):
             with self.subTest(request=request):
                 main_module.stt.audio_transcription.side_effect = [request, "exit"]
-                self.respond_with_tools(self.tool_call("complete_task", {"selector": selector}))
-                with patch.dict(main_module.available_functions, {"complete_task": Mock()}) as tools:
+                self.respond_with_tools(self.tool_call("manage_tasks", {"action": "complete", "selector": selector}))
+                with patch.dict(main_module.available_functions, {"manage_tasks": Mock()}) as tools:
                     self.assertEqual(main_module.main(), 0)
-                    tools["complete_task"].assert_not_called()
+                    tools["manage_tasks"].assert_not_called()
 
     def test_completed_consultation_uses_natural_presentation_without_actions(self):
         main_module.notes.add_task("appeler Lucie", "demain")
@@ -959,7 +962,7 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = ["Qu'ai-je terminé ?", "exit"]
         with patch.object(main_module, "_present_consultation",
                           return_value="Tu as terminé : appeler Lucie.") as present:
-            self.respond_with_tools(self.tool_call("get_completed_tasks", {}))
+            self.respond_with_tools(self.tool_call("manage_tasks", {"action": "completed"}))
             self.assertEqual(main_module.main(), 0)
         present.assert_called_once()
         self.assertIn("terminée le", present.call_args.args[2][0])
@@ -968,7 +971,7 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = [
             "Salut Jarvis, prends une note : café ?", "Salut Jarvis, exit",
         ]
-        self.respond_with_tools(self.tool_call("add_note", {"content": "texte déformé"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": "texte déformé"}))
         self.assertEqual(main_module.main(), 0)
         main_module.tts.speak.assert_any_call("Note enregistrée.")
         self.assertNotIn("Salut Jarvis", main_module.notes.get_recent_notes())
@@ -977,8 +980,8 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = [
             "Ajoute une tâche pour aujourd'hui : appeler Lucie", "exit",
         ]
-        self.respond_with_tools(self.tool_call("add_task", {
-            "content": "appeler Lucie", "due_date": "aujourd'hui",
+        self.respond_with_tools(self.tool_call("manage_tasks", {
+            "action": "add", "content": "appeler Lucie", "due_date": "aujourd'hui",
         }))
         self.assertEqual(main_module.main(), 0)
         self.assertIn("appeler Lucie", main_module.notes.get_today_tasks())
@@ -992,7 +995,7 @@ class NotesOrchestrationTests(TestCase):
         ]
         self.client.chat.side_effect = [
             SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
-                self.tool_call("get_tasks_for_date", {"due_date": "demain"}),
+                self.tool_call("manage_tasks", {"action": "for_date", "due_date": "demain"}),
             ])),
             SimpleNamespace(
                 done_reason="stop",
@@ -1014,8 +1017,8 @@ class NotesOrchestrationTests(TestCase):
                 main_module.stt.audio_transcription.side_effect = [
                     f"Ajoute une tâche pour {expression} : appeler Lucie", "exit",
                 ]
-                self.respond_with_tools(self.tool_call("add_task", {
-                    "content": "appeler Lucie", "due_date": proposed,
+                self.respond_with_tools(self.tool_call("manage_tasks", {
+                    "action": "add", "content": "appeler Lucie", "due_date": proposed,
                 }))
                 self.assertEqual(main_module.main(), 0)
                 self.assertIn("appeler Lucie", main_module.notes.get_today_tasks())
@@ -1036,7 +1039,9 @@ class NotesOrchestrationTests(TestCase):
                 main_module.stt.audio_transcription.side_effect = [
                     "Ajoute une tâche pour aujourd'hui : appeler Lucie", "exit",
                 ]
-                self.respond_with_tools(self.tool_call("add_task", {"content": content, "due_date": due}))
+                self.respond_with_tools(self.tool_call("manage_tasks", {
+                    "action": "add", "content": content, "due_date": due,
+                }))
                 self.assertEqual(main_module.main(), 0)
                 self.assertFalse(self.path.exists())
 
@@ -1047,8 +1052,8 @@ class NotesOrchestrationTests(TestCase):
         self.client.chat.side_effect = [
             SimpleNamespace(message=SimpleNamespace(content="Pour quel jour ?", tool_calls=None)),
             SimpleNamespace(message=SimpleNamespace(
-                content="", tool_calls=[self.tool_call("add_task", {
-                    "content": "appeler Lucie", "due_date": "demain",
+                content="", tool_calls=[self.tool_call("manage_tasks", {
+                    "action": "add", "content": "appeler Lucie", "due_date": "demain",
                 })],
             )),
         ]
@@ -1059,7 +1064,7 @@ class NotesOrchestrationTests(TestCase):
     def test_bulk_delete_is_refused_even_when_model_proposes_single_id(self):
         main_module.notes.add_note("à garder")
         main_module.stt.audio_transcription.side_effect = ["supprime toutes mes notes", "exit"]
-        self.respond_with_tools(self.tool_call("delete_note", {"selector": "1"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "delete", "selector": "1"}))
         self.assertEqual(main_module.main(), 0)
         self.assertIn("à garder", main_module.notes.get_recent_notes())
         self.assertEqual(main_module.stt.record_audio.call_count, 2)
@@ -1069,7 +1074,7 @@ class NotesOrchestrationTests(TestCase):
             "Ajoute une tâche pour demain : appeler Lucie", "exit",
         ]
         self.respond_with_tools(*[
-            self.tool_call("add_task", {"content": "appeler Lucie", "due_date": "demain"})
+            self.tool_call("manage_tasks", {"action": "add", "content": "appeler Lucie", "due_date": "demain"})
             for _ in range(2)
         ])
         self.assertEqual(main_module.main(), 0)
@@ -1082,7 +1087,7 @@ class NotesOrchestrationTests(TestCase):
             with self.subTest(error=error):
                 main_module.stt.record_audio.side_effect = ["audio", error, "audio"]
                 main_module.stt.audio_transcription.side_effect = ["supprime la note 1", "exit"]
-                self.respond_with_tools(self.tool_call("delete_note", {"selector": "1"}))
+                self.respond_with_tools(self.tool_call("manage_notes", {"action": "delete", "selector": "1"}))
                 self.assertEqual(main_module.main(), 0)
                 self.assertIn("à garder", main_module.notes.get_recent_notes())
         main_module.stt.record_audio.side_effect = None
@@ -1093,7 +1098,7 @@ class NotesOrchestrationTests(TestCase):
     def test_tts_failure_during_deletion_confirmation_stops_without_deletion(self):
         main_module.notes.add_note("à garder")
         main_module.stt.audio_transcription.side_effect = ["supprime la note 1"]
-        self.respond_with_tools(self.tool_call("delete_note", {"selector": "1"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "delete", "selector": "1"}))
         main_module.tts.speak.side_effect = [True, False]
         self.assertEqual(main_module.main(), 1)
         self.assertIn("à garder", main_module.notes.get_recent_notes())
@@ -1102,8 +1107,8 @@ class NotesOrchestrationTests(TestCase):
         main_module.notes.add_note("note à supprimer")
         main_module.stt.audio_transcription.side_effect = ["supprime la note 1", "Oui.", "exit"]
         self.respond_with_tools(
-            self.tool_call("delete_note", {"selector": "1"}),
-            self.tool_call("delete_note", {"selector": "note à supprimer"}),
+            self.tool_call("manage_notes", {"action": "delete", "selector": "1"}),
+            self.tool_call("manage_notes", {"action": "delete", "selector": "note à supprimer"}),
         )
         self.assertEqual(main_module.main(), 0)
         self.assertIn("aucune note", main_module.notes.get_recent_notes())
@@ -1117,15 +1122,15 @@ class NotesOrchestrationTests(TestCase):
         for answer in ("non", "oui mais pas maintenant"):
             with self.subTest(answer=answer):
                 main_module.stt.audio_transcription.side_effect = ["supprime la note 1", answer, "exit"]
-                self.respond_with_tools(self.tool_call("delete_note", {"selector": "1"}))
+                self.respond_with_tools(self.tool_call("manage_notes", {"action": "delete", "selector": "1"}))
                 self.assertEqual(main_module.main(), 0)
                 self.assertIn("à garder", main_module.notes.get_recent_notes())
 
     def test_duplicate_add_in_same_request_only_writes_once(self):
         main_module.stt.audio_transcription.side_effect = ["Prends une note : café", "exit"]
         self.respond_with_tools(
-            self.tool_call("add_note", {"content": "café"}),
-            self.tool_call("add_note", {"content": "  café  "}),
+            self.tool_call("manage_notes", {"action": "add", "content": "café"}),
+            self.tool_call("manage_notes", {"action": "add", "content": "  café  "}),
         )
         self.assertEqual(main_module.main(), 0)
         with closing(sqlite3.connect(self.path)) as connection:
@@ -1138,14 +1143,14 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = [
             "Prends une note : café", "Prends une note : café", "exit",
         ]
-        self.respond_with_tools(self.tool_call("add_note", {"content": "café"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": "café"}))
         self.assertEqual(main_module.main(), 0)
         result = main_module.notes.get_recent_notes()
         self.assertIn("Note 1,", result)
         self.assertIn("Note 2,", result)
         self.assertEqual(self.client.chat.call_count, 2)
     def test_model_cannot_rewrite_content_after_explicit_note_prefix(self):
-        self.respond_with_tools(self.tool_call("add_note", {"content": "du çáf"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": "du çáf"}))
         self.assertEqual(main_module.main(), 0)
         self.assertIn("café ?", main_module.notes.get_recent_notes())
         self.assertNotIn("çáf", main_module.notes.get_recent_notes())
@@ -1154,7 +1159,7 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = [
             "Peux-tu garder ceci dans mes notes : acheter du café", "exit",
         ]
-        self.respond_with_tools(self.tool_call("add_note", {"content": "acheter du café"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": "acheter du café"}))
         self.assertEqual(main_module.main(), 0)
         self.assertIn("acheter du café", main_module.notes.get_recent_notes())
 
@@ -1162,7 +1167,7 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = [
             "Garde ceci dans mes notes : café", "exit",
         ]
-        self.respond_with_tools(self.tool_call("add_note", {"content": "acheter une voiture"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": "acheter une voiture"}))
         self.assertEqual(main_module.main(), 0)
         self.assertFalse(self.path.exists())
         spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
@@ -1172,7 +1177,7 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = [
             "Prends une note : " + "a" * 1001, "exit",
         ]
-        self.respond_with_tools(self.tool_call("add_note", {"content": "a"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": "a"}))
         self.assertEqual(main_module.main(), 0)
         self.assertFalse(self.path.exists())
 
@@ -1181,14 +1186,14 @@ class NotesOrchestrationTests(TestCase):
         main_module.stt.audio_transcription.side_effect = ["Lis mes notes", "Cherche café", "exit"]
         self.client.chat.side_effect = [
             SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
-                self.tool_call("get_recent_notes", {}),
+                self.tool_call("manage_notes", {"action": "recent"}),
             ])),
             SimpleNamespace(
                 done_reason="stop",
                 message=SimpleNamespace(content="Tu as noté : Penser au café ?", tool_calls=[]),
             ),
             SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
-                self.tool_call("search_notes", {"query": "café"}),
+                self.tool_call("manage_notes", {"action": "search", "query": "café"}),
             ])),
             SimpleNamespace(
                 done_reason="stop",
@@ -1214,7 +1219,7 @@ class NotesOrchestrationTests(TestCase):
             SimpleNamespace(done_reason="stop", message=SimpleNamespace(content="", tool_calls=[])),
             SimpleNamespace(done_reason="length", message=SimpleNamespace(content="texte tronqué", tool_calls=[])),
             SimpleNamespace(done_reason="stop", message=SimpleNamespace(content="", tool_calls=[
-                self.tool_call("delete_note", {"selector": "1"}),
+                self.tool_call("manage_notes", {"action": "delete", "selector": "1"}),
             ])),
         ):
             with self.subTest(invalid=invalid):
@@ -1222,7 +1227,7 @@ class NotesOrchestrationTests(TestCase):
                 main_module.stt.audio_transcription.side_effect = ["lis mes notes", "exit"]
                 self.client.chat.side_effect = [
                     SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[
-                        self.tool_call("get_recent_notes", {}),
+                        self.tool_call("manage_notes", {"action": "recent"}),
                     ])),
                     invalid,
                 ]
@@ -1234,20 +1239,20 @@ class NotesOrchestrationTests(TestCase):
                 self.assertIn("à conserver", main_module.notes.get_recent_notes())
 
     def test_read_error_and_invalid_arguments_are_not_rewritten(self):
-        for arguments in ({"extra": True}, {}):
+        for arguments in ({"action": "recent", "extra": True}, {"action": "recent"}):
             with self.subTest(arguments=arguments):
                 self.client.chat.reset_mock()
                 self.path.write_bytes(b"corrupted SQLite")
                 main_module.stt.audio_transcription.side_effect = ["lis mes notes", "exit"]
-                self.respond_with_tools(self.tool_call("get_recent_notes", arguments))
+                self.respond_with_tools(self.tool_call("manage_notes", arguments))
                 self.assertEqual(main_module.main(), 0)
                 self.client.chat.assert_called_once()
                 self.assertIn("Erreur", main_module.tts.speak.call_args_list[-2].args[0])
 
     def test_mixed_action_and_read_are_not_rewritten(self):
         self.respond_with_tools(
-            self.tool_call("add_note", {"content": "café ?"}),
-            self.tool_call("get_recent_notes", {}),
+            self.tool_call("manage_notes", {"action": "add", "content": "café ?"}),
+            self.tool_call("manage_notes", {"action": "recent"}),
         )
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_called_once()
@@ -1307,7 +1312,7 @@ class NotesOrchestrationTests(TestCase):
         self.assertIn("29/10/2026", answer)
 
     def test_invalid_note_arguments_are_reported_without_accessing_storage(self):
-        self.respond_with_tools(self.tool_call("add_note", {"content": ""}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": ""}))
         self.assertEqual(main_module.main(), 0)
         self.assertFalse(self.path.exists())
         self.client.chat.assert_called_once()
@@ -1315,7 +1320,7 @@ class NotesOrchestrationTests(TestCase):
 
     def test_database_error_is_spoken_and_never_reported_as_saved(self):
         self.path.write_bytes(b"corrupted SQLite")
-        self.respond_with_tools(self.tool_call("add_note", {"content": "café"}))
+        self.respond_with_tools(self.tool_call("manage_notes", {"action": "add", "content": "café"}))
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_called_once()
         spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]

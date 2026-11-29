@@ -53,8 +53,8 @@ def __getattr__(name: str):
 WAKE_SOUND_ENABLED = True
 WAKE_SOUND_VOLUME = 0.28
 TIMER_SOUND_VOLUME = 0.40
-# Prompt système et 17 schémas : ~2 440 tokens Qwen mesurés, marge comprise.
-SYSTEM_TOOLS_TOKEN_BUDGET = 2816
+# Prompt système et 8 schémas : ~2 238 tokens Qwen mesurés, marge comprise.
+SYSTEM_TOOLS_TOKEN_BUDGET = 2560
 MAX_HISTORY_TURNS = 8
 MAX_TOOL_ROUNDS = 5
 MAX_RESPONSE_TOKENS = 512

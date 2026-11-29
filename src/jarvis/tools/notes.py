@@ -10,7 +10,10 @@ from jarvis.config import NOTES_DB_PATH
 
 MAX_NOTE_LENGTH = 1000
 MAX_QUERY_LENGTH = 200
+MAX_OFFSET = 100000
 RESULT_LIMIT = 5
+NOTE_ACTIONS = {"add", "recent", "search", "delete"}
+TASK_ACTIONS = {"add", "today", "list", "for_date", "complete", "completed", "delete"}
 TODAY_EXPRESSIONS = (
     "aujourd'hui", "aujourdhui", "ce matin", "cet apres-midi", "cet apres midi",
     "cette apres-midi", "cette apres midi", "ce soir",
@@ -402,3 +405,139 @@ def delete_note(selector: str, *, confirm: Callable[[str], bool]) -> str:
 
 def delete_task(selector: str, *, confirm: Callable[[str], bool]) -> str:
     return _delete(selector, task=True, confirm=confirm)
+
+
+def _ensure_empty_text(value: object, name: str, action: str) -> None:
+    if value is None:
+        return
+    if not isinstance(value, str):
+        raise ValueError(f"{name} doit être un texte.")
+    if value.strip():
+        raise ValueError(f"L'action {action} n'accepte pas {name}.")
+
+
+def _validate_offset(offset: object, *, allowed: bool, action: str) -> int:
+    if offset is None:
+        return 0
+    if type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
+        raise ValueError(f"offset doit être un entier entre 0 et {MAX_OFFSET}.")
+    if not allowed and offset != 0:
+        raise ValueError(f"L'action {action} n'accepte pas offset.")
+    return offset
+
+
+def validate_note_arguments(
+    action: object,
+    *,
+    content: object = "",
+    query: object = "",
+    selector: object = "",
+) -> tuple[str, str, str, str]:
+    if not isinstance(action, str) or action not in NOTE_ACTIONS:
+        raise ValueError(
+            "Action de note inconnue ; attendues : add, recent, search ou delete."
+        )
+    if action == "add":
+        clean_content = validate_text(content, "content", MAX_NOTE_LENGTH)
+        _ensure_empty_text(query, "query", action)
+        _ensure_empty_text(selector, "selector", action)
+        return action, clean_content, "", ""
+    if action == "recent":
+        _ensure_empty_text(content, "content", action)
+        _ensure_empty_text(query, "query", action)
+        _ensure_empty_text(selector, "selector", action)
+        return action, "", "", ""
+    if action == "search":
+        _ensure_empty_text(content, "content", action)
+        clean_query = validate_text(query, "query", MAX_QUERY_LENGTH)
+        _ensure_empty_text(selector, "selector", action)
+        return action, "", clean_query, ""
+    _ensure_empty_text(content, "content", action)
+    _ensure_empty_text(query, "query", action)
+    clean_selector = validate_text(selector, "selector", MAX_QUERY_LENGTH)
+    return action, "", "", clean_selector
+
+
+def validate_task_arguments(
+    action: object,
+    *,
+    content: object = "",
+    due_date: object = "",
+    selector: object = "",
+    offset: object = 0,
+) -> tuple[str, str, str, str, int]:
+    if not isinstance(action, str) or action not in TASK_ACTIONS:
+        raise ValueError(
+            "Action de tâche inconnue ; attendues : add, today, list, "
+            "for_date, complete, completed ou delete."
+        )
+    paginated = action in {"list", "for_date", "completed"}
+    clean_offset = _validate_offset(offset, allowed=paginated, action=action)
+    if action == "add":
+        clean_content = validate_text(content, "content", MAX_NOTE_LENGTH)
+        clean_due = validate_text(due_date, "due_date", 40)
+        resolve_due_date(clean_due)
+        _ensure_empty_text(selector, "selector", action)
+        return action, clean_content, clean_due, "", 0
+    if action in {"today", "list", "completed"}:
+        _ensure_empty_text(content, "content", action)
+        _ensure_empty_text(due_date, "due_date", action)
+        _ensure_empty_text(selector, "selector", action)
+        return action, "", "", "", clean_offset
+    if action == "for_date":
+        _ensure_empty_text(content, "content", action)
+        clean_due = validate_text(due_date, "due_date", 40)
+        resolve_due_date(clean_due)
+        _ensure_empty_text(selector, "selector", action)
+        return action, "", clean_due, "", clean_offset
+    _ensure_empty_text(content, "content", action)
+    _ensure_empty_text(due_date, "due_date", action)
+    clean_selector = validate_text(selector, "selector", MAX_QUERY_LENGTH)
+    return action, "", "", clean_selector, 0
+
+
+def manage_notes(
+    action: str,
+    content: str = "",
+    query: str = "",
+    selector: str = "",
+    *,
+    confirm: Callable[[str], bool],
+) -> str:
+    valid_action, clean_content, clean_query, clean_selector = validate_note_arguments(
+        action, content=content, query=query, selector=selector,
+    )
+    if valid_action == "add":
+        return add_note(clean_content)
+    if valid_action == "recent":
+        return get_recent_notes()
+    if valid_action == "search":
+        return search_notes(clean_query)
+    return delete_note(clean_selector, confirm=confirm)
+
+
+def manage_tasks(
+    action: str,
+    content: str = "",
+    due_date: str = "",
+    selector: str = "",
+    offset: int = 0,
+    *,
+    confirm: Callable[[str], bool],
+) -> str:
+    valid_action, clean_content, clean_due, clean_selector, clean_offset = validate_task_arguments(
+        action, content=content, due_date=due_date, selector=selector, offset=offset,
+    )
+    if valid_action == "add":
+        return add_task(clean_content, clean_due)
+    if valid_action == "today":
+        return get_today_tasks()
+    if valid_action == "list":
+        return get_tasks(clean_offset)
+    if valid_action == "for_date":
+        return get_tasks_for_date(clean_due, clean_offset)
+    if valid_action == "complete":
+        return complete_task(clean_selector)
+    if valid_action == "completed":
+        return get_completed_tasks(clean_offset)
+    return delete_task(clean_selector, confirm=confirm)

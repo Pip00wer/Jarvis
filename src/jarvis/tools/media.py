@@ -253,7 +253,7 @@ def control_app_volume(app_name: str, action: str, value: float = 10) -> str:
     Règle ou lit le volume d'une application précise (jamais le volume général ni la lecture).
 
     Args:
-        app_name: Nom de l'application (ex. Spotify, Discord, Chrome, Firefox), sans chemin.
+        app_name: Nom de l'application (ex. Spotify, Discord, Chrome, Firefox ; jamais Windows), sans chemin.
         action: set (pourcentage 0-100), change (variation en points), scale (facteur 0-2),
             mute, unmute ou get.
         value: Requis pour set/change/scale ; omettre pour mute/unmute/get.
