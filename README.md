@@ -46,15 +46,40 @@ Après la préparation initiale, cette commande peut être utilisée sans Intern
 avec Ollama toujours lancé sur la machine. `--offline --no-sync` évite également
 les téléchargements de dépendances par `uv`.
 
-### Lancement pratique sous Windows
+### Lancement pratique sous Windows (barre système)
 
-Vous pouvez aussi double-cliquer sur [launch_jarvis.cmd](launch_jarvis.cmd)
-(ou le lancer depuis n'importe quel dossier) : il se place à la racine du dépôt,
-vérifie si Ollama répond sur `http://127.0.0.1:11434`, démarre `ollama serve`
-en arrière-plan si besoin (attente maximale de 10 s), puis lance Jarvis hors
-ligne. En cas d'erreur, la fenêtre reste ouverte pour lire le diagnostic et
-conserve le code de sortie non nul ; `ollama serve` n'est pas arrêté à la
-fermeture de Jarvis.
+Vous pouvez double-cliquer sur [launch_jarvis.cmd](launch_jarvis.cmd) (ou utiliser
+le raccourci Menu Démarrer) : lancé sans argument, il démarre Jarvis en discret
+dans la **barre système Windows** via `.venv\Scripts\pythonw.exe` (sans fenêtre
+console persistante). Il vérifie si Ollama répond sur `http://127.0.0.1:11434`,
+démarre `ollama serve` en arrière-plan si besoin (attente maximale de 10 s),
+annonce « Jarvis est prêt. » puis passe en veille. Un verrou d'instance unique
+empêche d'ouvrir deux Jarvis en parallèle sur le même micro ; `ollama serve`
+n'est pas arrêté à la fermeture.
+
+L'icône dans la zone de notification indique l'état courant (et son infobulle au
+survol) : **gris clair** (*Démarrage…*), **vert** (*En veille*), **bleu**
+(*Écoute…*), **orange** (*Traitement…*) et **rouge** (*En pause*). Le menu clic
+droit propose trois actions :
+
+- **Mettre en pause / Reprendre l'écoute :** ferme réellement le flux micro
+  Windows (et laisse Whisper/Qwen se décharger après 60 s d'inactivité) jusqu'à
+  la reprise ; si une commande est déjà en cours, la pause prend effet à la fin
+  du tour.
+- **Afficher / Masquer le journal** (ou **double-clic gauche** sur l'icône) :
+  ouvre une fenêtre de journal en lecture seule conservée **uniquement en
+  mémoire** (aucun fichier de log écrit sur disque). Fermer sa croix `X` masque
+  simplement la fenêtre sans quitter Jarvis.
+- **Quitter :** arrêt propre, rapide et silencieux (les commandes vocales
+  « arrête-toi » / « exit » restent disponibles et ferment complètement Jarvis
+  avec « À bientôt ! »).
+
+En cas d'erreur fatale en mode discret, une boîte d'alerte Windows affiche le
+diagnostic. Pour lancer Jarvis avec la fenêtre console classique (débogage) :
+
+```powershell
+.\launch_jarvis.cmd --console
+```
 
 Pour créer ou retirer explicitement un raccourci « Jarvis » dans le Menu
 Démarrer Windows (aucun raccourci n'est créé automatiquement) :

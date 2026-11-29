@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 import time
 
 import httpx
@@ -43,8 +44,11 @@ def _detach_process(process: subprocess.Popen[bytes]) -> None:
 def ensure_ollama(
     timeout: float = OLLAMA_STARTUP_TIMEOUT,
     poll_interval: float = OLLAMA_POLL_INTERVAL,
+    stop_event: threading.Event | None = None,
 ) -> None:
     """Vérifie qu'Ollama répond localement, sinon lance `ollama serve` en arrière-plan."""
+    if stop_event is not None and stop_event.is_set():
+        return
     if _ollama_ready():
         return
 
@@ -77,6 +81,8 @@ def ensure_ollama(
     try:
         deadline = time.monotonic() + timeout
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return
             if _ollama_ready():
                 print("Ollama est prêt.")
                 return
@@ -88,7 +94,11 @@ def ensure_ollama(
                 )
             if time.monotonic() >= deadline:
                 break
-            time.sleep(poll_interval)
+            if stop_event is not None:
+                if stop_event.wait(poll_interval):
+                    return
+            else:
+                time.sleep(poll_interval)
     finally:
         if exit_code is None:
             _detach_process(process)
@@ -158,7 +168,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Supprime le raccourci « Jarvis » du Menu Démarrer Windows.",
     )
+    group.add_argument(
+        "--tray",
+        action="store_true",
+        help="Lance Jarvis en discret dans la barre système Windows (sans console).",
+    )
+    group.add_argument(
+        "--console",
+        action="store_true",
+        help="Lance Jarvis dans la fenêtre console.",
+    )
     args = parser.parse_args(argv)
+
+    if args.tray:
+        from jarvis import tray
+
+        return tray.run_tray()
 
     try:
         if args.install_shortcut:
