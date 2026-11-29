@@ -41,6 +41,9 @@ class ContinuousCaptureTests(TestCase):
                                                          return_value=False))
         self.capture = self.stack.enter_context(patch.object(wake_word.sd, "InputStream"))
         self.preload = self.stack.enter_context(patch.object(wake_word.stt, "preload"))
+        self.play_wake_sound = self.stack.enter_context(
+            patch.object(wake_word.tts, "play_wake_sound", return_value=True)
+        )
         self.detect.side_effect = [False, False, True]
 
     def stream(self, blocks):
@@ -61,6 +64,7 @@ class ContinuousCaptureTests(TestCase):
         self.assertTrue(stream.closed)
         self.assertEqual(self.detect.call_count, 3)
         self.preload.assert_called_once()
+        self.play_wake_sound.assert_called_once()
 
     def test_pre_buffer_is_bounded_even_when_waiting_for_wake_word(self):
         self.detect.side_effect = [False] * 49 + [True]
@@ -128,3 +132,13 @@ class ContinuousCaptureTests(TestCase):
             wake_word.record_command()
         self.assertTrue(stream.closed)
         self.preload.assert_not_called()
+        self.play_wake_sound.assert_not_called()
+
+    def test_wake_sound_failure_does_not_interrupt_capture(self):
+        self.play_wake_sound.return_value = False
+        stream = self.stream(range(1, 163))
+        result = wake_word.record_command()
+        self.assertEqual(stream.read_count, 162)
+        self.assertEqual(result.size, 162 * stt.CHUNK)
+        self.assertTrue(stream.closed)
+        self.play_wake_sound.assert_called_once()

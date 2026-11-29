@@ -1,18 +1,105 @@
 from io import BytesIO
+import math
 import wave
 
+import numpy as np
 from piper import PiperVoice
 import pygame
 
-from jarvis.config import PIPER_CONFIG, PIPER_MODEL, require_files
+from jarvis.config import (
+    PIPER_CONFIG,
+    PIPER_MODEL,
+    WAKE_SOUND_ENABLED,
+    WAKE_SOUND_VOLUME,
+    require_files,
+)
 from jarvis.voice import INFERENCE_ERRORS
 
 
 _voice: PiperVoice | None = None
+_wake_sound: pygame.mixer.Sound | None = None
+_WAKE_CHIME_RATE = 22050
 
 
 class TextToSpeechError(RuntimeError):
     pass
+
+
+def _render_tone(
+    frequency: float,
+    duration_seconds: float,
+    fade_in_seconds: float,
+    fade_out_seconds: float,
+    sample_rate: int = _WAKE_CHIME_RATE,
+) -> np.ndarray:
+    count = int(round(duration_seconds * sample_rate))
+    times = np.arange(count, dtype=np.float64) / sample_rate
+    wave_samples = np.sin(2.0 * np.pi * frequency * times)
+    envelope = np.ones(count, dtype=np.float64)
+
+    fade_in = min(int(round(fade_in_seconds * sample_rate)), count)
+    if fade_in > 0:
+        envelope[:fade_in] *= 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_in, endpoint=False)))
+
+    fade_out = min(int(round(fade_out_seconds * sample_rate)), count)
+    if fade_out > 0:
+        envelope[-fade_out:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out, endpoint=True)))
+
+    return wave_samples * envelope
+
+
+def _build_wake_chime_wav() -> bytes:
+    """Synthétise en mémoire un court carillon doux à deux notes sans clic audio."""
+    first = _render_tone(587.33, 0.050, 0.008, 0.014)
+    second = _render_tone(880.0, 0.060, 0.008, 0.032)
+    samples = np.concatenate((first, second))
+    pcm = np.clip(samples * 0.75 * 32767, -32768, 32767).astype("<i2")
+
+    with BytesIO() as buffer:
+        with wave.open(buffer, "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(_WAKE_CHIME_RATE)
+            wav_file.writeframes(pcm.tobytes())
+        return buffer.getvalue()
+
+
+def _get_wake_sound() -> pygame.mixer.Sound:
+    global _wake_sound
+
+    if _wake_sound is None:
+        with BytesIO(_build_wake_chime_wav()) as audio:
+            _wake_sound = pygame.mixer.Sound(audio)
+
+    return _wake_sound
+
+
+def play_wake_sound() -> bool:
+    """Joue un bref signal sonore non bloquant au réveil ; tout échec reste non fatal."""
+    global _wake_sound
+
+    if not WAKE_SOUND_ENABLED:
+        return False
+
+    volume = WAKE_SOUND_VOLUME
+    if isinstance(volume, bool) or not isinstance(volume, (int, float)) or not math.isfinite(volume):
+        print("Erreur signal sonore de réveil : volume configuré invalide.")
+        return False
+    if not 0.0 <= volume <= 1.0:
+        print("Erreur signal sonore de réveil : le volume doit être compris entre 0 et 1.")
+        return False
+    if volume == 0.0 or pygame.mixer.get_init() is None:
+        return False
+
+    try:
+        sound = _get_wake_sound()
+        sound.set_volume(float(volume))
+        sound.play()
+        return True
+    except (OSError, ValueError, RuntimeError, wave.Error, pygame.error) as error:
+        _wake_sound = None
+        print(f"Erreur signal sonore de réveil : {error}")
+        return False
 
 
 def _get_voice() -> PiperVoice:
@@ -32,6 +119,8 @@ def initialize() -> None:
 
 
 def close() -> None:
+    global _wake_sound
+    _wake_sound = None
     if pygame.mixer.get_init() is not None:
         pygame.mixer.quit()
 

@@ -517,9 +517,13 @@ des scores bruts des deux modèles, pas un score séparé par modèle.
 
 Un seul flux micro couvre le wake word et la demande. Les trois dernières
 secondes sont conservées dans un tampon circulaire en mémoire ; à la
-détection, ce tampon est récupéré et l'enregistrement continue sans fermeture
-du microphone. Le gain 2,5 sert uniquement au détecteur ; Whisper reçoit
-l'audio original non amplifié.
+détection, ce tampon est récupéré, un bref carillon non bloquant (~110 ms,
+généré en mémoire) confirme la détection et l'enregistrement continue sans
+fermeture du microphone. Ce signal est activable et réglable via
+`WAKE_SOUND_ENABLED` et `WAKE_SOUND_VOLUME` dans [config.py](src/jarvis/config.py) ;
+un échec de lecture du carillon est journalisé sans interrompre la commande.
+Le gain 2,5 sert uniquement au détecteur ; Whisper reçoit l'audio original non
+amplifié.
 
 Une fenêtre minimale de trois secondes après la détection laisse le temps
 de faire une courte pause avant la demande. Ensuite, 1,5 seconde de silence
