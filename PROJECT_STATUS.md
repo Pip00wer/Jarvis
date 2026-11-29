@@ -10,6 +10,7 @@ Dernière mise à jour : **29 novembre 2026** (validations automatiques et retou
 - Le dossier `.github/` et son profil Copilot personnalisé ont été supprimés : ils ne contenaient que des instructions Copilot, dont la description de stack mentionnait encore Edge TTS. Le README et le code actuels utilisent Piper.
 - La revue de l'historique GitHub a identifié la PR #15, fusionnée le 18 novembre, comme dernier changement fusionné connu au moment de cette mise à jour.
 - Aucun test applicatif n'a été exécuté pour ces changements documentaires. Les vérifications antérieures restent des preuves rapportées dans les sections datées correspondantes.
+- 29 novembre 2026 : `AGENTS.md` et `docs/agent-workflow.md` mis à jour jusqu'à la PR #27 (`5eed57f`) ; attribution PR #26 / PR #27 corrigée dans l'en-tête de ce document et prochaines étapes complétées. Modification documentaire seule, seul `git diff --check` exécuté.
 
 ## Règles de suivi
 
@@ -70,7 +71,7 @@ propre en veille/pause) et capture `ValueError` en mode `--console`
 implémentés, testés automatiquement avec mocks et sortie virtuelle
 `pygame-ce`, et fonctionnement confirmé par l'utilisateur ;
 optimisation des tokens prompt/outils et de la gestion mémoire conversationnelle
-(PR #26 : compaction prompt/docstrings et fenêtre à 8 tours, puis regroupement
+(PR #26 : compaction prompt/docstrings et fenêtre à 8 tours ; PR #27 : regroupement
 en 8 outils avec `manage_notes`/`manage_tasks` ramenant le prompt de 3 853 à
 2 238 tokens Qwen3, réserve à 2 560, et ajout d'un fast-path déterministe
 0 token avant Ollama dans `fast_path.py`) implémentée et validée par tests
@@ -1944,8 +1945,15 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    Le contenu dépend de Whisper et l'intention du modèle ; privilégier
    « Prends une note… ». Sauvegarder la base hors de Jarvis si nécessaire ;
    elle n'est ni chiffrée ni sauvegardée automatiquement.
-8. **Améliorations ultérieures** : consigner les essais matériels et mesurer
+8. **Fast-path, minuteurs, barre système et volume par application** : essais au
+   microphone physique encore à consigner pour le fast-path à froid après
+   60 s de veille (réactivité et absence d'interception pendant une réponse
+   de suivi), la sonnerie et l'annonce d'un minuteur pendant la veille et la
+   pause micro du mode barre système, et les réglages de volume par
+   application. Le test d'expiration 60 s d'Ollama n'a pas été relancé depuis
+   le regroupement des outils.
+9. **Améliorations ultérieures** : consigner les essais matériels et mesurer
    la latence complète avant d'ajuster les seuils ou d'étendre les outils.
 
-Pas de réécriture, interface graphique, mémoire persistante automatique ou
-nouvelle action Windows ajoutée dans cette étape.
+Pas de réécriture, interface graphique ni mémoire persistante automatique à ce
+jour. Les actions Windows exposées restent celles décrites ci-dessus.
