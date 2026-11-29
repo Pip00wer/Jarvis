@@ -59,6 +59,20 @@ class RuntimeControllerTests(TestCase):
 
         inner_client.close.assert_called_once_with()
 
+    def test_wake_event_unblocks_paused_wait_without_unpausing(self):
+        controller = RuntimeController()
+        controller.set_paused(True)
+        wake = threading.Event()
+
+        trigger = threading.Timer(0.03, wake.set)
+        trigger.start()
+        try:
+            self.assertTrue(controller.wait_while_paused(poll_interval=0.01, wake_event=wake))
+        finally:
+            trigger.cancel()
+
+        self.assertTrue(controller.is_paused())
+
     def test_memory_log_buffer_is_bounded_and_normalizes_newlines(self):
         updates = []
         mirror = StringIO()
@@ -386,6 +400,58 @@ class MainControllerIntegrationTests(TestCase):
         self.assertIn(TrayState.PAUSED, states)
         self.assertIn("Écoute mise en pause", output.getvalue())
         speak.assert_called_once_with("Jarvis est prêt.", stop_event=controller.stop_event)
+
+    def test_main_announces_expired_timer_while_paused_without_opening_mic(self):
+        states = []
+        controller = RuntimeController(on_state_change=states.append)
+        controller.set_paused(True)
+        client = MagicMock()
+        client.__enter__.return_value = client
+        wait_calls = 0
+
+        fake_expired = [
+            main_module.timers.ExpiredTimer(timer_id=1, label="pâtes", duration_seconds=60)
+        ]
+        expired_pending = False
+
+        def fake_wait_while_paused(poll_interval=0.05, wake_event=None):
+            nonlocal wait_calls, expired_pending
+            wait_calls += 1
+            if wait_calls == 1:
+                self.assertIs(wake_event, main_module.timers.due_event)
+                expired_pending = True
+                return True
+            controller.request_stop()
+            return False
+
+        def pop_expired():
+            nonlocal expired_pending
+            if expired_pending:
+                expired_pending = False
+                return list(fake_expired)
+            return []
+
+        with (
+            redirect_stdout(StringIO()),
+            patch.object(main_module, "_prepare", return_value=client),
+            patch.object(controller, "wait_while_paused", side_effect=fake_wait_while_paused),
+            patch.object(main_module.timers, "has_active", side_effect=lambda: wait_calls == 0),
+            patch.object(main_module.timers, "has_expired", side_effect=lambda: expired_pending),
+            patch.object(main_module.timers, "pop_expired", side_effect=pop_expired),
+            patch.object(main_module.wake_word, "record_command") as record,
+            patch.object(main_module.tts, "play_timer_sound", return_value=True) as chime,
+            patch.object(main_module.tts, "speak", return_value=True) as speak,
+            patch.object(main_module.tts, "close"),
+            patch.object(main_module.stt, "unload"),
+        ):
+            code = main_module.main(controller=controller)
+
+        self.assertEqual(code, 0)
+        record.assert_not_called()
+        chime.assert_called_once_with(stop_event=controller.stop_event)
+        spoken = [call.args[0] for call in speak.call_args_list]
+        self.assertEqual(spoken, ["Jarvis est prêt.", "Le minuteur pâtes est terminé."])
+        self.assertEqual(states[-1], TrayState.PAUSED)
 
     def test_refresh_audio_devices_terminates_then_initializes_and_guards_errors(self):
         events = []

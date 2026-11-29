@@ -143,3 +143,38 @@ class ContinuousCaptureTests(TestCase):
         self.assertEqual(result.size, 162 * stt.CHUNK)
         self.assertTrue(stream.closed)
         self.play_wake_sound.assert_called_once()
+
+    def test_alert_event_stops_idle_wait_but_does_not_abort_active_command(self):
+        import threading
+
+        alert = threading.Event()
+        self.detect.side_effect = [False, False, False]
+        stream = self.stream([1, 2, 3, 4, 5, 6, 7, 8])
+        original_read = stream.read
+
+        def read_then_alert(size):
+            if stream.read_count == 2:
+                alert.set()
+            return original_read(size)
+
+        stream.read = read_then_alert
+        self.assertIsNone(wake_word.record_command(alert_event=alert))
+        self.assertTrue(stream.closed)
+        self.assertEqual(stream.read_count, 3)
+
+        # Une alerte déclenchée après la détection ne coupe pas la demande en cours.
+        alert.clear()
+        self.detect.side_effect = [True]
+        stream2 = self.stream([1] * 160)
+        original_read2 = stream2.read
+
+        def read_after_wake(size):
+            if stream2.read_count == 6:
+                alert.set()
+            return original_read2(size)
+
+        stream2.read = read_after_wake
+        result = wake_word.record_command(alert_event=alert)
+        self.assertIsNotNone(result)
+        self.assertEqual(stream2.read_count, 154)
+        self.assertTrue(stream2.closed)

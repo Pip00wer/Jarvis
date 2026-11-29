@@ -198,14 +198,13 @@ def main(argv: list[str] | None = None) -> int:
                 print("Aucun raccourci Menu Démarrer à supprimer.")
             return 0
         ensure_ollama()
+        from jarvis import main as jarvis_main
     except KeyboardInterrupt:
         print("\nLancement de Jarvis annulé.")
         return 0
-    except (RuntimeError, OSError) as error:
+    except (RuntimeError, OSError, ValueError) as error:
         print(f"Lancement impossible : {error}")
         return 1
-
-    from jarvis import main as jarvis_main
 
     return jarvis_main.main()
 

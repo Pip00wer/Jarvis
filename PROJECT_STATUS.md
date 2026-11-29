@@ -62,9 +62,14 @@ unique et lancement `pythonw.exe` via `launch_jarvis.cmd`) implémenté, testé
 automatiquement avec mocks et fonctionnement confirmé sur le bureau Windows par
 l'utilisateur ;
 résilience aux déconnexions micro en mode barre système (PR #23) et
-réinitialisation automatique de la sortie audio `pygame.mixer` implémentées,
-testées automatiquement avec mocks et pilote audio virtuel `SDL_AUDIODRIVER=dummy`,
-et fonctionnement confirmé par l'utilisateur ;
+réinitialisation automatique de la sortie audio `pygame.mixer` (PR #24)
+implémentées, testées automatiquement avec mocks et pilote audio virtuel
+`SDL_AUDIODRIVER=dummy`, et fonctionnement confirmé par l'utilisateur ;
+minuteurs locaux vocaux en mémoire (`timers.py`, carillon dédié et réveil
+propre en veille/pause) et capture `ValueError` en mode `--console`
+implémentés, testés automatiquement avec mocks et sortie virtuelle
+`pygame-ce`, et fonctionnement confirmé par l'utilisateur (mesure réelle
+du budget Qwen3 à 17 outils restante) ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -89,6 +94,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Outils Windows | [application.py](src/jarvis/tools/application.py) | pywin32/COM, raccourcis du menu Démarrer, `os.startfile` |
 | Volume et multimédia | [media.py](src/jarvis/tools/media.py) | Core Audio Windows général/par application via ctypes/COM, WM_APPCOMMAND via pywin32, sans dépendance supplémentaire |
 | Notes et tâches persistantes | [notes.py](src/jarvis/tools/notes.py) | SQLite standard, `%LOCALAPPDATA%\Jarvis\notes.sqlite3`, notes libres et tâches datées, suppression confirmée |
+| Minuteurs locaux | [timers.py](src/jarvis/tools/timers.py) | `threading.Timer` et `time.monotonic()` en mémoire (1 s à 24 h, 10 max), carillon dédié `pygame-ce` et annonce vocale |
 | Heure et sortie de Jarvis | [time.py](src/jarvis/tools/time.py), [shutdown.py](src/jarvis/tools/shutdown.py) | Bibliothèque standard ; aucune extinction de Windows |
 
 Edge TTS et ses dépendances spécifiques ont été retirés. `httpx`, déjà utilisé
@@ -124,12 +130,12 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Un échec TTS stoppe l'interaction au lieu de continuer silencieusement.
   Les erreurs fatales renvoient le code 1 ; `Ctrl+C` termine avec nettoyage.
   Le client HTTP Ollama et le mixer sont fermés en sortie.
-- Seize outils exposés au modèle : ouverture d'application, heure courante,
+- Dix-sept outils exposés au modèle : ouverture d'application, heure courante,
   ajout/lecture/recherche/suppression d'une note, ajout d'une tâche,
   programme du jour, consultation par date, liste des tâches, achèvement,
   historique des tâches terminées et suppression d'une tâche.
-  S'y ajoutent le contrôle du volume général, du volume par application
-  et les commandes de lecture Windows.
+  S'y ajoutent le contrôle du volume général, du volume par application,
+  les commandes de lecture Windows et les minuteurs locaux en mémoire (`manage_timer`).
   Une liste d'autorisation indépendante du modèle contrôle les noms, les
   arguments attendus et leurs types avant exécution. Les outils inconnus,
   arguments invalides et exceptions sont signalés et conservés dans l'historique.
@@ -1700,7 +1706,65 @@ Retour utilisateur du 29 novembre 2026 : l'utilisateur confirme après essais
 manuels que le fonctionnement est bon (« les tests ont été faits, ça fonctionne
 très bien »). Le détail individuel des scénarios et le nombre d'essais ne sont
 pas précisés ; aucun test automatique n'a été réexécuté pour cet ajout
-documentaire.
+documentaire. Fusionné dans `main` via la PR #24 (`06dce16`).
+
+## Minuteurs locaux vocaux et correctifs ciblés — 29 novembre 2026
+
+Implémentation sans nouvelle dépendance, 100 % en mémoire, accompagnée de deux
+resynchronisations code/documentation :
+
+- [timers.py](src/jarvis/tools/timers.py) : ajoute `TimerManager` (thread-safe,
+  horloge `time.monotonic()`, `threading.Timer`, événement `due_event` sans I/O
+  dans les threads timer) et l'outil compact `manage_timer(action, duration_seconds=None, label="")`
+  couvrant `start` (1 s à 24 h, 10 minuteurs max, libellé ≤ 80 car.), `status`,
+  `cancel` (résolution exacte/partielle/numérique, ambiguïté avec question de
+  suivi « Lequel voulez-vous annuler ? ») et `cancel_all`.
+- [config.py](src/jarvis/config.py) et [text_to_speech.py](src/jarvis/voice/text_to_speech.py) :
+  ajoute `TIMER_SOUND_VOLUME = 0.40` et `play_timer_sound(stop_event=None)`,
+  carillon distinct à trois notes généré en mémoire (~480 ms, fondu anti-clic,
+  non fatal, cache invalidé dans `close()` / `reinitialize()`).
+- [wake_word.py](src/jarvis/voice/wake_word.py), [runtime.py](src/jarvis/runtime.py)
+  et [main.py](src/jarvis/main.py) : paramètre optionnel `alert_event` dans
+  `record_command()` (fermeture propre du flux micro en veille sans couper une
+  commande déjà détectée), `wake_event` dans `RuntimeController.wait_while_paused()`
+  (annonce d'un minuteur expiré même en pause micro sans rouvrir le micro),
+  enregistrement de `manage_timer` (17e outil), validation stricte, déduplication
+  par demande, annonce sonore + vocale à l'échéance et `timers.clear_all()` dans
+  le `finally` de `main()`.
+- [launcher.py](src/jarvis/launcher.py) : import de `jarvis.main` déplacé dans
+  le bloc `try` avec capture de `ValueError` en mode `--console` (message propre
+  et code de sortie `1` si `JARVIS_WAKE_WORD_GAIN` est invalide, comme en mode
+  barre système).
+- Documentation resynchronisée : [AGENTS.md](AGENTS.md) et
+  [docs/agent-workflow.md](docs/agent-workflow.md) (ajout de la PR #24 et de ce
+  lot), [README.md](README.md) (section Minuteurs locaux, 17 outils) et ce
+  fichier.
+- Tests unitaires ajoutés/mis à jour (tous effets matériels/horloges/timers
+  simulés) dans [test_timers.py](tests/test_timers.py),
+  [test_main.py](tests/test_main.py),
+  [test_continuous_capture.py](tests/test_continuous_capture.py),
+  [test_text_to_speech.py](tests/test_text_to_speech.py),
+  [test_tray.py](tests/test_tray.py) et [test_launcher.py](tests/test_launcher.py).
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -p test_timers.py -v` :
+  **6 tests réussis** en 0,001 s.
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+  **334 tests découverts, 312 réussis, 22 intégrations ignorées** en 5,444 s
+  (aucun `ResourceWarning`).
+- `uv run --offline --no-sync python -m compileall -q src tests` : réussi.
+- Vérification sur sortie audio virtuelle `pygame-ce` (`SDL_AUDIODRIVER=dummy`,
+  `-W error::ResourceWarning`, sans haut-parleurs) : `play_timer_sound()` puis
+  `close()` (invalidation de `_timer_sound`) réussis.
+
+Retour utilisateur du 29 novembre 2026 : l'utilisateur confirme après essai
+que le minuteur fonctionne (« ça fonctionne plutôt bien »). Le détail
+individuel des scénarios et le nombre d'essais ne sont pas précisés ; aucun
+test automatique n'a été réexécuté pour cet ajout documentaire.
+
+Limites restantes : mesure exacte du prompt système + 17 outils avec Qwen3 réel
+(`JARVIS_TEST_OLLAMA=1`) par rapport à `SYSTEM_TOOLS_TOKEN_BUDGET = 4096`.
+Les minuteurs restent en mémoire et sont perdus à la fermeture de Jarvis.
 
 ## Essais matériels rapportés par l'utilisateur
 

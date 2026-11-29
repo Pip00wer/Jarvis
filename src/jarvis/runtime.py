@@ -103,9 +103,15 @@ class RuntimeController:
             except Exception:
                 pass
 
-    def wait_while_paused(self, poll_interval: float = 0.05) -> bool:
-        """Attend la reprise ou l'arrêt ; retourne False si un arrêt est demandé."""
+    def wait_while_paused(
+        self,
+        poll_interval: float = 0.05,
+        wake_event: threading.Event | None = None,
+    ) -> bool:
+        """Attend la reprise, un réveil ponctuel (ex. minuteur) ou l'arrêt."""
         while self.pause_event.is_set():
+            if wake_event is not None and wake_event.is_set():
+                return not self.stop_event.is_set()
             if self.stop_event.wait(poll_interval):
                 return False
         return not self.stop_event.is_set()

@@ -27,6 +27,7 @@ class TextToSpeechTests(TestCase):
         patches = (
             patch.object(tts, "_voice", None),
             patch.object(tts, "_wake_sound", None),
+            patch.object(tts, "_timer_sound", None),
             patch.object(tts, "require_files"),
             patch.object(tts.PiperVoice, "load", return_value=self.voice),
             patch.object(tts.pygame, "mixer"),
@@ -291,3 +292,59 @@ class TextToSpeechTests(TestCase):
         self.assertTrue(tts.speak("Bonjour", stop_event=stop_event))
         tts.pygame.mixer.quit.assert_not_called()
         tts.pygame.mixer.init.assert_not_called()
+
+    def test_timer_chime_wav_is_valid_anti_click_and_cached(self):
+        payload = tts._build_timer_chime_wav()
+        with wave.open(BytesIO(payload), "rb") as wav:
+            self.assertEqual(wav.getnchannels(), 1)
+            self.assertEqual(wav.getsampwidth(), 2)
+            self.assertEqual(wav.getframerate(), tts._WAKE_CHIME_RATE)
+            samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+        self.assertGreater(len(samples), int(0.35 * tts._WAKE_CHIME_RATE))
+        self.assertEqual(int(samples[0]), 0)
+        self.assertEqual(int(samples[-1]), 0)
+
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        channel = Mock()
+        channel.get_busy.side_effect = [True, False, False]
+        sound = Mock()
+        sound.play.return_value = channel
+        tts.pygame.mixer.Sound.return_value = sound
+
+        self.assertTrue(tts.play_timer_sound())
+        self.assertTrue(tts.play_timer_sound())
+        tts.pygame.mixer.Sound.assert_called_once()
+        sound.set_volume.assert_called_with(tts.TIMER_SOUND_VOLUME)
+        self.assertEqual(sound.play.call_count, 2)
+
+        tts.close()
+        self.assertIsNone(tts._timer_sound)
+
+    def test_play_timer_sound_handles_stop_event_and_non_fatal_errors(self):
+        import threading
+
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        stop_event = threading.Event()
+        channel = Mock()
+
+        def busy_then_stop():
+            stop_event.set()
+            return True
+
+        channel.get_busy.side_effect = busy_then_stop
+        sound = Mock()
+        sound.play.return_value = channel
+        tts.pygame.mixer.Sound.return_value = sound
+
+        self.assertFalse(tts.play_timer_sound(stop_event=stop_event))
+        channel.stop.assert_called_once_with()
+
+        failing = Mock()
+        failing.play.side_effect = tts.pygame.error("audio busy")
+        tts._timer_sound = None
+        tts.pygame.mixer.Sound.return_value = failing
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(tts.play_timer_sound())
+        self.assertIn("audio busy", output.getvalue())
+        self.assertIsNone(tts._timer_sound)

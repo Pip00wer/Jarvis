@@ -319,3 +319,20 @@ class LauncherCliTests(TestCase):
             self.assertEqual(launcher.main(["--console"]), 0)
         ensure.assert_called_once_with()
         jarvis_main.assert_called_once_with()
+
+    def test_console_flag_returns_1_cleanly_on_config_value_error(self):
+        import builtins
+
+        real_import = builtins.__import__
+
+        def fail_jarvis_main(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "jarvis" and fromlist and "main" in fromlist:
+                raise ValueError("JARVIS_WAKE_WORD_GAIN invalide")
+            return real_import(name, globals, locals, fromlist, level)
+
+        with (
+            patch.object(launcher, "ensure_ollama") as ensure,
+            patch("builtins.__import__", side_effect=fail_jarvis_main),
+        ):
+            self.assertEqual(launcher.main(["--console"]), 1)
+        ensure.assert_called_once_with()
