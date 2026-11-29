@@ -12,6 +12,7 @@ from jarvis.config import (
     SYSTEM_TOOLS_TOKEN_BUDGET,
     WHISPER_FILES, WHISPER_MODEL, require_files,
 )
+from jarvis.runtime import RuntimeController, TrayState
 from jarvis.tools import application, media, notes, time, shutdown
 from jarvis.voice import INFERENCE_ERRORS
 from jarvis.voice import speech_to_text as stt
@@ -19,13 +20,27 @@ from jarvis.voice import text_to_speech as tts
 from jarvis.voice import wake_word
 
 
+_active_controller: RuntimeController | None = None
+
+
 def _confirm_action(prompt: str) -> bool:
+    controller = _active_controller
     _say(prompt)
+    if controller is not None and controller.stop_event.is_set():
+        return False
     try:
-        audio = stt.record_audio()
+        if controller is not None:
+            controller.set_state(TrayState.LISTENING)
+            audio = stt.record_audio(stop_event=controller.stop_event)
+        else:
+            audio = stt.record_audio()
+        if controller is not None and controller.stop_event.is_set():
+            return False
         if audio is None:
             print("Confirmation annulée : aucune parole détectée.")
             return False
+        if controller is not None:
+            controller.set_state(TrayState.BUSY)
         transcript = stt.audio_transcription(audio)
     except (OSError, RuntimeError, sd.PortAudioError) as error:
         print(f"Confirmation annulée : erreur d'écoute : {error}")
@@ -522,7 +537,15 @@ def _prepare() -> ollama.Client:
 
 
 def _say(text: str) -> None:
-    if not tts.speak(text):
+    controller = _active_controller
+    if controller is not None:
+        if controller.stop_event.is_set():
+            return
+        controller.set_state(TrayState.BUSY)
+        spoken = tts.speak(text, stop_event=controller.stop_event)
+    else:
+        spoken = tts.speak(text)
+    if not spoken:
         raise tts.TextToSpeechError(f"Réponse non prononcée : {text}")
 
 
@@ -533,19 +556,35 @@ def _strip_wake_word(transcript: str) -> str:
     ).strip()
 
 
-def main() -> int:
+def main(controller: RuntimeController | None = None) -> int:
+    global _active_controller
+    previous_controller = _active_controller
+    _active_controller = controller
+    if controller is not None:
+        controller.set_state(TrayState.STARTING)
     try:
         with _prepare() as client:
-            _run(client)
+            if controller is not None:
+                controller.register_client(client)
+            try:
+                _run(client, controller=controller)
+            finally:
+                if controller is not None:
+                    controller.unregister_client(client)
     except KeyboardInterrupt:
         print("\nArrêt de Jarvis demandé au clavier.")
     except (OSError, ValueError, KeyError, RuntimeError, ConnectionError,
             httpx.TransportError, httpx.HTTPStatusError,
             ollama.RequestError, ollama.ResponseError,
             sd.PortAudioError, *INFERENCE_ERRORS) as error:
+        if controller is not None and controller.stop_event.is_set():
+            return 0
         print(f"Jarvis arrêté : {error}")
+        if controller is not None and controller.on_fatal_error is not None:
+            controller.on_fatal_error(str(error))
         return 1
     finally:
+        _active_controller = previous_controller
         try:
             tts.close()
         finally:
@@ -553,7 +592,7 @@ def main() -> int:
     return 0
 
 
-def _run(client: ollama.Client) -> None:
+def _run(client: ollama.Client, controller: RuntimeController | None = None) -> None:
     active = True
 
     messages: list[dict | ollama.Message] = [
@@ -563,27 +602,58 @@ def _run(client: ollama.Client) -> None:
         }
     ]
 
-    _say("Jarvis est prêt, en local. Dites 'exit' pour quitter.")
+    if controller is not None and controller.stop_event.is_set():
+        return
+
+    _say("Jarvis est prêt.")
 
     follow_up = False
     follow_up_source = ""
     follow_up_start = 1
 
     while active:
+        if controller is not None:
+            if controller.stop_event.is_set():
+                break
+            if controller.pause_event.is_set():
+                follow_up = False
+                controller.set_state(TrayState.PAUSED)
+                if not controller.wait_while_paused():
+                    break
         # Après une question de Jarvis, une seule écoute sans wake word.
         awaiting_reply, follow_up = follow_up, False
+        if controller is not None:
+            controller.set_state(TrayState.LISTENING if awaiting_reply else TrayState.IDLE)
         try:
-            audio = stt.record_audio() if awaiting_reply else wake_word.record_command()
+            if controller is not None:
+                audio = (
+                    stt.record_audio(stop_event=controller.stop_event)
+                    if awaiting_reply else wake_word.record_command(
+                        stop_event=controller.stop_event,
+                        pause_event=controller.pause_event,
+                        on_wake=lambda: controller.set_state(TrayState.LISTENING),
+                    )
+                )
+            else:
+                audio = stt.record_audio() if awaiting_reply else wake_word.record_command()
         except stt.AudioCaptureError as error:
             print(f"Capture audio interrompue : {error}")
             _say("La capture audio a échoué. Réessayons.")
             continue
         if audio is None:
+            if controller is not None:
+                if controller.stop_event.is_set():
+                    break
+                if controller.pause_event.is_set():
+                    continue
             if awaiting_reply:
                 print("Pas de réponse, retour en veille.")
             else:
                 _say("Je n'ai pas entendu de commande.")
             continue
+
+        if controller is not None:
+            controller.set_state(TrayState.BUSY)
 
         try:
             transcript = stt.audio_transcription(audio)
@@ -663,6 +733,9 @@ def _run(client: ollama.Client) -> None:
                 )
             except (ollama.RequestError, ollama.ResponseError,
                     ConnectionError, httpx.TransportError) as error:
+                if controller is not None and controller.stop_event.is_set():
+                    active = False
+                    break
                 if action_attempted:
                     failure_message = (
                         "La communication avec le modèle a échoué après un appel "

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+import threading
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -151,6 +152,24 @@ class LauncherOllamaTests(TestCase):
 
         fake_handle.Close.assert_called_once_with()
 
+    def test_ensure_ollama_stops_early_when_stop_event_is_set(self):
+        stop_event = threading.Event()
+        process = Mock()
+        process.poll.return_value = None
+
+        def wait_and_stop(_timeout):
+            stop_event.set()
+            return True
+
+        stop_event.wait = wait_and_stop
+        with (
+            patch.object(launcher.httpx, "get", side_effect=httpx.ConnectError("down")),
+            patch.object(launcher.shutil, "which", return_value="ollama"),
+            patch.object(launcher.subprocess, "Popen", return_value=process),
+            patch.object(launcher.time, "monotonic", side_effect=[0.0, 0.2]),
+        ):
+            launcher.ensure_ollama(timeout=10.0, poll_interval=0.5, stop_event=stop_event)
+
 
 class LauncherShortcutTests(TestCase):
     def test_install_and_remove_start_menu_shortcut(self):
@@ -280,3 +299,23 @@ class LauncherCliTests(TestCase):
                     self.assertEqual(launcher.main([flag]), 1)
                 ensure.assert_not_called()
                 jarvis_main.assert_not_called()
+
+    def test_tray_flag_delegates_to_run_tray(self):
+        with (
+            patch("jarvis.tray.run_tray", return_value=0) as run_tray,
+            patch.object(launcher, "ensure_ollama") as ensure,
+            patch("jarvis.main.main") as jarvis_main,
+        ):
+            self.assertEqual(launcher.main(["--tray"]), 0)
+        run_tray.assert_called_once_with()
+        ensure.assert_not_called()
+        jarvis_main.assert_not_called()
+
+    def test_console_flag_runs_console_flow(self):
+        with (
+            patch.object(launcher, "ensure_ollama") as ensure,
+            patch("jarvis.main.main", return_value=0) as jarvis_main,
+        ):
+            self.assertEqual(launcher.main(["--console"]), 0)
+        ensure.assert_called_once_with()
+        jarvis_main.assert_called_once_with()

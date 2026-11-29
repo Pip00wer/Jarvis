@@ -1,5 +1,6 @@
 from io import BytesIO
 import math
+import threading
 import wave
 
 import numpy as np
@@ -125,10 +126,12 @@ def close() -> None:
         pygame.mixer.quit()
 
 
-def speak(text: str) -> bool:
+def speak(text: str, stop_event: threading.Event | None = None) -> bool:
     if not text.strip():
         print("Erreur TTS : texte vide.")
         return False
+    if stop_event is not None and stop_event.is_set():
+        return True
 
     succeeded = False
     with BytesIO() as audio:
@@ -141,6 +144,8 @@ def speak(text: str) -> bool:
                 wav_file.setsampwidth(2)
                 wav_file.setframerate(voice.config.sample_rate)
                 voice.synthesize_wav(text, wav_file)
+            if stop_event is not None and stop_event.is_set():
+                return True
             audio.seek(0)
             with wave.open(audio, "rb") as wav_file:
                 if wav_file.getnframes() == 0:
@@ -150,6 +155,8 @@ def speak(text: str) -> bool:
             pygame.mixer.music.play()
             clock = pygame.time.Clock()
             while pygame.mixer.music.get_busy():
+                if stop_event is not None and stop_event.is_set():
+                    break
                 clock.tick(20)
             succeeded = True
         except (OSError, ValueError, KeyError, RuntimeError, wave.Error,

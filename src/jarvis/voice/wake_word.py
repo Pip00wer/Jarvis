@@ -1,5 +1,7 @@
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
+import threading
 
 import numpy as np
 from numpy.typing import NDArray
@@ -115,8 +117,16 @@ def _detect(model, audio: NDArray[np.int16]) -> bool:
     return _wake_word_gate.update(*prediction_scores(model, audio))
 
 
-def record_command() -> NDArray[np.float32]:
+def record_command(
+    stop_event: threading.Event | None = None,
+    pause_event: threading.Event | None = None,
+    on_wake: Callable[[], None] | None = None,
+) -> NDArray[np.float32] | None:
     """Attend le wake word puis capture sa suite sans interrompre le flux micro."""
+    if stop_event is not None and stop_event.is_set():
+        return None
+    if pause_event is not None and pause_event.is_set():
+        return None
     model = _get_model()
     pre_frames = int(COMMAND_PRE_BUFFER_SECONDS * RATE / stt.CHUNK)
     grace_frames = int(COMMAND_PAUSE_SECONDS * RATE / stt.CHUNK)
@@ -130,7 +140,15 @@ def record_command() -> NDArray[np.float32]:
         samplerate=RATE, channels=1, dtype="int16", blocksize=stt.CHUNK,
     ) as stream:
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return None
+            if not detected and pause_event is not None and pause_event.is_set():
+                return None
             audio, overflowed = stream.read(stt.CHUNK)
+            if stop_event is not None and stop_event.is_set():
+                return None
+            if not detected and pause_event is not None and pause_event.is_set():
+                return None
             if overflowed:
                 raise stt.AudioCaptureError(
                     "Le tampon audio a débordé ; la demande est incomplète."
@@ -151,6 +169,8 @@ def record_command() -> NDArray[np.float32]:
                     frames.extend(pre_buffer)
                     stt.preload()
                     tts.play_wake_sound()
+                    if on_wake is not None:
+                        on_wake()
                     print("Wake word détecté, poursuivez votre demande.")
                 continue
 

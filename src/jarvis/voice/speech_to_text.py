@@ -113,7 +113,9 @@ def preload() -> None:
     threading.Thread(target=load, daemon=True).start()
 
 
-def record_audio() -> NDArray[np.float32] | None:
+def record_audio(stop_event: threading.Event | None = None) -> NDArray[np.float32] | None:
+    if stop_event is not None and stop_event.is_set():
+        return None
     frames = []
     pre_buffer = deque(maxlen=PRE_BUFFER_FRAMES)
     recording = False
@@ -132,7 +134,11 @@ def record_audio() -> NDArray[np.float32] | None:
     ) as stream:
 
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return None
             audio, overflowed = stream.read(CHUNK)
+            if stop_event is not None and stop_event.is_set():
+                return None
 
             if overflowed:
                 raise AudioCaptureError(

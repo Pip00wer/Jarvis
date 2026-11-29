@@ -54,6 +54,11 @@ d'`ollama serve`, détachement sans `ResourceWarning`, création/suppression de
 signal sonore discret au réveil (carillon en mémoire non bloquant via
 `pygame.mixer.Sound`, non fatal) implémenté, testé automatiquement avec mocks
 et sortie virtuelle `pygame-ce`, et fonctionnement confirmé par l'utilisateur ;
+mode discret dans la barre système Windows (`tray.py` + `runtime.py`, Win32
+pur via `pywin32`, journal en mémoire, pause micro réelle, verrou d'instance
+unique et lancement `pythonw.exe` via `launch_jarvis.cmd`) implémenté, testé
+automatiquement avec mocks et fonctionnement confirmé sur le bureau Windows par
+l'utilisateur ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -66,7 +71,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Responsabilité | Module | Technologie et configuration actuelle |
 |---|---|---|
 | Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `qwen3:8b`, réflexion désactivée, température zéro, contexte de 8 192 tokens et historique en mémoire borné en taille et en tours |
-| Lancement pratique Windows | [launcher.py](src/jarvis/launcher.py), [launch_jarvis.cmd](launch_jarvis.cmd) | Vérification locale Ollama + démarrage auto `ollama serve` (10 s max), pause sur erreur, raccourci Menu Démarrer opt-in via `pywin32` |
+| Lancement pratique Windows et barre système | [launcher.py](src/jarvis/launcher.py), [tray.py](src/jarvis/tray.py), [runtime.py](src/jarvis/runtime.py), [launch_jarvis.cmd](launch_jarvis.cmd) | Vérification locale Ollama + démarrage auto `ollama serve` (10 s max), mode tray Win32 pur (`pywin32`, sans console via `pythonw.exe`, 5 états, pause micro, journal en mémoire, verrou d'instance unique), raccourci Menu Démarrer opt-in |
 | Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
 | Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
 | Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, tampon circulaire de 3 s, même flux micro jusqu'à la fin de la demande |
@@ -1518,7 +1523,68 @@ nombre d'essais et les conditions précises ne sont pas détaillés. Aucun test
 automatique réexécuté pour cet ajout documentaire.
 
 Limites restantes : usage validé au casque ; le comportement sur haut-parleurs
-forts reste à apprécier si utilisé sans casque. Aucun commit ni push.
+forts reste à apprécier si utilisé sans casque. Fusionné dans `main` via la PR #21.
+
+## Mode discret dans la barre système Windows — 29 novembre 2026
+
+Lot B sur la branche `feat/windows-system-tray`, implémenté en Win32 pur via
+`pywin32` et `ctypes` (zéro nouvelle dépendance Python).
+
+- [runtime.py](src/jarvis/runtime.py) : ajoute `TrayState` (5 états :
+  `STARTING`, `IDLE`, `LISTENING`, `BUSY`, `PAUSED`), `STATE_LABELS`,
+  `RuntimeController` (événements `stop_event` et `pause_event`, suivi d'état,
+  fermeture propre du client Ollama enregistré lors d'un arrêt) et
+  `MemoryLogBuffer` (tampon circulaire de 400 lignes uniquement en mémoire,
+  zéro fichier log écrit sur disque).
+- [tray.py](src/jarvis/tray.py) : ajoute `SingleInstanceLock` (mutex Windows
+  nommé `Local\JarvisAssistantSingleInstance`), synthèse GDI en mémoire de
+  pastilles anti-aliasées 32×32 (`CreateDIBSection` + `CreateIconIndirect`,
+  libérées via `DestroyIcon`), icône barre système `Shell_NotifyIcon` avec
+  gestion de `TaskbarCreated`, menu clic droit à 3 actions (*Mettre en pause /
+  Reprendre l'écoute*, *Afficher / Masquer le journal*, *Quitter*), double-clic
+  pour afficher/masquer le journal Win32 en lecture seule (croix `X` = masquer
+  sans quitter Jarvis) et boîte d'alerte Windows native sur erreur fatale.
+- [wake_word.py](src/jarvis/voice/wake_word.py),
+  [speech_to_text.py](src/jarvis/voice/speech_to_text.py),
+  [text_to_speech.py](src/jarvis/voice/text_to_speech.py) et
+  [main.py](src/jarvis/main.py) : prise en charge optionnelle de `stop_event`,
+  `pause_event` (fermeture effective de `sd.InputStream` en pause sans couper
+  une commande déjà détectée) et `controller` (sans casser les signatures
+  existantes) ; annonce de démarrage simplifiée en « Jarvis est prêt. ».
+- [launcher.py](src/jarvis/launcher.py) et [launch_jarvis.cmd](launch_jarvis.cmd) :
+  drapeaux `--tray` et `--console` ; sans argument, `launch_jarvis.cmd` (en
+  `CRLF`) lance `.venv\Scripts\pythonw.exe -m jarvis.launcher --tray` de façon
+  détachée (compatible avec le raccourci Menu Démarrer existant sans
+  réinstallation) ; `ensure_ollama()` accepte aussi `stop_event`.
+- [test_tray.py](tests/test_tray.py) et [test_launcher.py](tests/test_launcher.py) :
+  22 nouveaux tests unitaires avec mocks couvrant `RuntimeController`,
+  `MemoryLogBuffer`, interruptions audio (`wake_word`, `stt`, `tts`),
+  intégration `main(controller=...)`, `SingleInstanceLock`, `TrayApp` (menu,
+  double-clic, `WM_CLOSE`, `TaskbarCreated`, `WM_APP_WORKER_DONE`),
+  `run_tray()` et drapeaux `--tray`/`--console`.
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+  **307 tests découverts, 285 réussis, 22 intégrations ignorées** (tous effets
+  matériels et Win32 simulés, aucun `ResourceWarning`).
+- `uv run --offline --no-sync python -m compileall -q src tests` : réussi.
+- `cmd.exe /c launch_jarvis.cmd --help` et vérification `CRLF` (36 `CRLF`, 0 `LF`
+  isolé) : réussis.
+- Contrôle local `pywin32` hors UI visible (`Shell_NotifyIcon` simulé,
+  `-W error::ResourceWarning`) : création/destruction réelle des 5 `HICON` GDI
+  32×32, cycle complet `RegisterClass` / `CreateWindow` / `EDIT` / police
+  Consolas / `GetClientRect` / `DestroyWindow` / `UnregisterClass` réussi.
+
+Retour utilisateur du 29 novembre 2026 : l'utilisateur confirme que le mode
+barre système fonctionne (« Tout fonctionne parfaitement ») et signale avoir
+changé de microphone, ce qui semble modifier la perception de Jarvis (à évaluer
+plus tard via `jarvis.diagnose_audio` si nécessaire). Le détail individuel des
+scénarios testés n'est pas précisé. Aucun test automatique réexécuté pour cet
+ajout documentaire.
+
+Limites restantes : réévaluer si besoin le gain wake word (2,5) avec le nouveau
+microphone via `jarvis.diagnose_audio` ; `ollama serve` reste actif après
+fermeture. Aucun commit ni push.
 
 ## Essais matériels rapportés par l'utilisateur
 
