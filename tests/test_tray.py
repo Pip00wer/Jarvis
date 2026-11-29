@@ -392,9 +392,10 @@ class MainControllerIntegrationTests(TestCase):
         with (
             patch.object(main_module.sd, "_terminate", side_effect=lambda: events.append("term")),
             patch.object(main_module.sd, "_initialize", side_effect=lambda: events.append("init")),
+            patch.object(main_module.tts, "reinitialize", side_effect=lambda: events.append("tts")),
         ):
             main_module._refresh_audio_devices()
-        self.assertEqual(events, ["term", "init"])
+        self.assertEqual(events, ["term", "init", "tts"])
 
         events.clear()
         with (
@@ -403,9 +404,24 @@ class MainControllerIntegrationTests(TestCase):
                 main_module.sd, "_terminate", side_effect=main_module.sd.PortAudioError("busy"),
             ),
             patch.object(main_module.sd, "_initialize", side_effect=lambda: events.append("init")),
+            patch.object(main_module.tts, "reinitialize", side_effect=lambda: events.append("tts")),
         ):
             main_module._refresh_audio_devices()
-        self.assertEqual(events, [])
+        self.assertEqual(events, ["tts"])
+
+        output = StringIO()
+        with (
+            redirect_stdout(output),
+            patch.object(main_module.sd, "_terminate"),
+            patch.object(main_module.sd, "_initialize"),
+            patch.object(
+                main_module.tts,
+                "reinitialize",
+                side_effect=main_module.tts.pygame.error("no speaker"),
+            ),
+        ):
+            main_module._refresh_audio_devices()
+        self.assertIn("Réinitialisation sortie audio échouée", output.getvalue())
 
 
 class TrayWin32UnitTests(TestCase):

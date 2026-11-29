@@ -61,6 +61,10 @@ pur via `pywin32`, journal en mémoire, pause micro réelle, verrou d'instance
 unique et lancement `pythonw.exe` via `launch_jarvis.cmd`) implémenté, testé
 automatiquement avec mocks et fonctionnement confirmé sur le bureau Windows par
 l'utilisateur ;
+résilience aux déconnexions micro en mode barre système (PR #23) et
+réinitialisation automatique de la sortie audio `pygame.mixer` implémentées,
+testées automatiquement avec mocks et pilote audio virtuel `SDL_AUDIODRIVER=dummy`,
+et fonctionnement confirmé par l'utilisateur ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -1655,8 +1659,48 @@ Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
 
 Limites restantes : validation matérielle réelle (débrancher/rebrancher le casque
 USB en mode barre système puis reprendre l'écoute) à effectuer par l'utilisateur ;
-une perte simultanée du périphérique de sortie audio (`pygame.mixer`) n'est pas
-réinitialisée automatiquement par ce lot.
+la réinitialisation de la sortie audio (`pygame.mixer`) a été ajoutée dans le
+lot suivant. Fusionné dans `main` via la PR #23 (`0ff3f48`).
+
+## Résilience de la sortie audio (`pygame.mixer`) — 29 novembre 2026
+
+Complément ciblé sur la branche `fix/audio-output-resilience`, sans nouvelle
+dépendance :
+
+- [text_to_speech.py](src/jarvis/voice/text_to_speech.py) : ajoute
+  `reinitialize()` qui appelle `close()` (invalidant le cache `_wake_sound` et
+  fermant `pygame.mixer` si actif, en tolérant une erreur `pygame.error` à la
+  fermeture) puis réouvre `pygame.mixer.init()` sur le périphérique de sortie
+  actif sans recharger Piper. Dans `speak()`, un échec `pygame.error` à la
+  lecture tente **une seule** réinitialisation puis rejoue le WAV déjà synthétisé
+  en mémoire (sauf si `stop_event` est déclenché) ; un échec persistant reste
+  fatal via `TextToSpeechError` (aucune interaction silencieuse).
+- [main.py](src/jarvis/main.py) : `_refresh_audio_devices()` rafraîchit
+  désormais aussi la sortie audio via `tts.reinitialize()`, de façon indépendante
+  de PortAudio et non fatale si la sortie n'est pas encore disponible lors d'une
+  reprise depuis la barre système.
+- [test_text_to_speech.py](tests/test_text_to_speech.py) et
+  [test_tray.py](tests/test_tray.py) : 5 nouveaux tests unitaires TTS + mise à
+  jour du test `_refresh_audio_devices()` (tous effets audio simulés par mocks).
+- Documentation resynchronisée : [README.md](README.md), [AGENTS.md](AGENTS.md),
+  [docs/agent-workflow.md](docs/agent-workflow.md) et ce fichier.
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -v` :
+  **318 tests découverts, 296 réussis, 22 intégrations ignorées** en 4,846 s
+  (tous effets matériels/Win32 simulés, aucun `ResourceWarning`).
+- `uv run --offline --no-sync python -m compileall -q src tests` : réussi.
+- Vérification sur sortie audio virtuelle `pygame-ce` (`SDL_AUDIODRIVER=dummy`,
+  `-W error::ResourceWarning`, sans haut-parleurs) : `play_wake_sound()` →
+  `reinitialize()` (invalidation de `_wake_sound`) → `play_wake_sound()` →
+  `close()` réussi.
+- `git diff --check` : réussi.
+
+Retour utilisateur du 29 novembre 2026 : l'utilisateur confirme après essais
+manuels que le fonctionnement est bon (« les tests ont été faits, ça fonctionne
+très bien »). Le détail individuel des scénarios et le nombre d'essais ne sont
+pas précisés ; aucun test automatique n'a été réexécuté pour cet ajout
+documentaire.
 
 ## Essais matériels rapportés par l'utilisateur
 

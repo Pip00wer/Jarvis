@@ -148,7 +148,11 @@ bout de 60 secondes.
 
 ## Fiabilité et limites
 
-Une erreur TTS arrête proprement Jarvis, avec la réponse non prononcée affichée,
+En cas d'interruption de la sortie audio (`pygame.mixer`, par exemple après le
+débranchement ou le basculement d'un casque), Jarvis tente une seule
+réinitialisation du mixer pour rejouer la réponse déjà synthétisée ; la reprise
+audio en mode barre système réinitialise également la sortie. Une erreur TTS
+persistante arrête proprement Jarvis, avec la réponse non prononcée affichée,
 plutôt que de continuer une interaction vocale silencieuse. Les erreurs fatales
 retournent un code de sortie non nul ; `Ctrl+C` libère le mixer et termine
 normalement. Certaines erreurs de capture/transcription ou de transport Ollama
