@@ -10,6 +10,7 @@ import pygame
 from jarvis.config import (
     PIPER_CONFIG,
     PIPER_MODEL,
+    TIMER_SOUND_VOLUME,
     WAKE_SOUND_ENABLED,
     WAKE_SOUND_VOLUME,
     require_files,
@@ -19,6 +20,7 @@ from jarvis.voice import INFERENCE_ERRORS
 
 _voice: PiperVoice | None = None
 _wake_sound: pygame.mixer.Sound | None = None
+_timer_sound: pygame.mixer.Sound | None = None
 _WAKE_CHIME_RATE = 22050
 
 
@@ -65,6 +67,24 @@ def _build_wake_chime_wav() -> bytes:
         return buffer.getvalue()
 
 
+def _build_timer_chime_wav() -> bytes:
+    """Synthétise en mémoire un carillon de fin de minuteur à trois notes sans clic audio."""
+    gap = np.zeros(int(round(0.045 * _WAKE_CHIME_RATE)), dtype=np.float64)
+    first = _render_tone(659.25, 0.090, 0.008, 0.024)
+    second = _render_tone(880.0, 0.090, 0.008, 0.024)
+    third = _render_tone(1046.50, 0.160, 0.008, 0.055)
+    samples = np.concatenate((first, gap, second, gap, third))
+    pcm = np.clip(samples * 0.78 * 32767, -32768, 32767).astype("<i2")
+
+    with BytesIO() as buffer:
+        with wave.open(buffer, "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(_WAKE_CHIME_RATE)
+            wav_file.writeframes(pcm.tobytes())
+        return buffer.getvalue()
+
+
 def _get_wake_sound() -> pygame.mixer.Sound:
     global _wake_sound
 
@@ -73,6 +93,16 @@ def _get_wake_sound() -> pygame.mixer.Sound:
             _wake_sound = pygame.mixer.Sound(audio)
 
     return _wake_sound
+
+
+def _get_timer_sound() -> pygame.mixer.Sound:
+    global _timer_sound
+
+    if _timer_sound is None:
+        with BytesIO(_build_timer_chime_wav()) as audio:
+            _timer_sound = pygame.mixer.Sound(audio)
+
+    return _timer_sound
 
 
 def play_wake_sound() -> bool:
@@ -103,6 +133,41 @@ def play_wake_sound() -> bool:
         return False
 
 
+def play_timer_sound(stop_event: threading.Event | None = None) -> bool:
+    """Joue le carillon de fin de minuteur avant l'annonce vocale ; tout échec reste non fatal."""
+    global _timer_sound
+
+    if stop_event is not None and stop_event.is_set():
+        return False
+
+    volume = TIMER_SOUND_VOLUME
+    if isinstance(volume, bool) or not isinstance(volume, (int, float)) or not math.isfinite(volume):
+        print("Erreur signal sonore de minuteur : volume configuré invalide.")
+        return False
+    if not 0.0 <= volume <= 1.0:
+        print("Erreur signal sonore de minuteur : le volume doit être compris entre 0 et 1.")
+        return False
+    if volume == 0.0 or pygame.mixer.get_init() is None:
+        return False
+
+    try:
+        sound = _get_timer_sound()
+        sound.set_volume(float(volume))
+        channel = sound.play()
+        if channel is not None:
+            clock = pygame.time.Clock()
+            while channel.get_busy():
+                if stop_event is not None and stop_event.is_set():
+                    channel.stop()
+                    return False
+                clock.tick(20)
+        return True
+    except (OSError, ValueError, RuntimeError, wave.Error, pygame.error) as error:
+        _timer_sound = None
+        print(f"Erreur signal sonore de minuteur : {error}")
+        return False
+
+
 def _get_voice() -> PiperVoice:
     global _voice
 
@@ -120,8 +185,9 @@ def initialize() -> None:
 
 
 def close() -> None:
-    global _wake_sound
+    global _wake_sound, _timer_sound
     _wake_sound = None
+    _timer_sound = None
     if pygame.mixer.get_init() is not None:
         pygame.mixer.quit()
 

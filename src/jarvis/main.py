@@ -13,7 +13,7 @@ from jarvis.config import (
     WHISPER_FILES, WHISPER_MODEL, get_wake_word_gain, require_files,
 )
 from jarvis.runtime import RuntimeController, TrayState
-from jarvis.tools import application, media, notes, time, shutdown
+from jarvis.tools import application, media, notes, shutdown, time, timers
 from jarvis.voice import INFERENCE_ERRORS
 from jarvis.voice import speech_to_text as stt
 from jarvis.voice import text_to_speech as tts
@@ -114,9 +114,11 @@ available_functions = {
     "control_volume": media.control_volume,
     "control_app_volume": media.control_app_volume,
     "control_playback": media.control_playback,
+    "manage_timer": timers.manage_timer,
 }
 
 MEDIA_TOOLS = {"control_volume", "control_app_volume", "control_playback"}
+TIMER_TOOLS = {"manage_timer"}
 
 MEMORY_TOOLS = {
     "add_note", "get_recent_notes", "search_notes", "delete_note",
@@ -337,6 +339,7 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
         "control_volume": {"action"},
         "control_app_volume": {"app_name", "action"},
         "control_playback": {"action"},
+        "manage_timer": {"action"},
     }
     if (function_name not in expected_arguments
             or function_name not in available_functions):
@@ -350,6 +353,9 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
     ) and not (
         function_name in {"control_volume", "control_app_volume"}
         and set(arguments) == expected | {"value"}
+    ) and not (
+        function_name == "manage_timer"
+        and expected <= set(arguments) <= expected | {"duration_seconds", "label"}
     ):
         return f"Erreur : arguments invalides pour {function_name} ; attendus : {sorted(expected)}."
     if function_name == "open_application":
@@ -399,6 +405,15 @@ def _validate_tool_call(function_name: str, arguments: object) -> str | None:
         action = arguments["action"]
         if not isinstance(action, str) or action not in media.PLAYBACK_COMMANDS:
             return "Erreur : commande de lecture inconnue."
+    if function_name == "manage_timer":
+        try:
+            timers.validate_timer_arguments(
+                arguments["action"],
+                duration_seconds=arguments.get("duration_seconds"),
+                label=arguments.get("label", ""),
+            )
+        except ValueError as error:
+            return f"Erreur : {error}"
     return None
 
 
@@ -501,6 +516,12 @@ SYSTEM_PROMPT = (
     "aucune action : « Ne mets pas la musique en pause » n'appelle ni play ni pause ; "
     "« Explique-moi comment passer à la musique suivante » n'appelle aucun outil. "
     "« Quel est le volume de Chrome ? » appelle control_app_volume(app_name=Chrome, action=get)."
+    " Pour un minuteur local, utilise manage_timer sans confirmation : "
+    "démarrer = action start avec duration_seconds en secondes entières (1 à 86400) "
+    "et label optionnel ; consulter = status ; annuler un minuteur = cancel "
+    "(avec label ou numéro si précisé) ; tout annuler = cancel_all. "
+    "Sans durée précisée pour lancer un minuteur, demande « Pour quelle durée ? » "
+    "sans appeler l'outil. Une négation ou question générale n'appelle pas manage_timer."
 )
 
 
@@ -577,6 +598,22 @@ def _strip_wake_word(transcript: str) -> str:
     ).strip()
 
 
+def _announce_expired_timers(controller: RuntimeController | None) -> None:
+    expired = timers.pop_expired()
+    if not expired:
+        return
+    if controller is not None and controller.stop_event.is_set():
+        return
+    message = timers.format_expired_announcement(expired)
+    print(f"JARVIS : {message}")
+    if controller is not None:
+        controller.set_state(TrayState.BUSY)
+        tts.play_timer_sound(stop_event=controller.stop_event)
+    else:
+        tts.play_timer_sound()
+    _say(message)
+
+
 def main(controller: RuntimeController | None = None) -> int:
     global _active_controller
     previous_controller = _active_controller
@@ -607,9 +644,12 @@ def main(controller: RuntimeController | None = None) -> int:
     finally:
         _active_controller = previous_controller
         try:
-            tts.close()
+            timers.clear_all()
         finally:
-            stt.unload()
+            try:
+                tts.close()
+            finally:
+                stt.unload()
     return 0
 
 
@@ -635,35 +675,51 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
     audio_recovery_attempted = False
 
     while active:
+        if controller is not None and controller.stop_event.is_set():
+            break
+        if timers.has_expired():
+            _announce_expired_timers(controller)
+            continue
         if controller is not None:
-            if controller.stop_event.is_set():
-                break
             if controller.pause_event.is_set():
                 follow_up = False
                 follow_up_source = ""
                 controller.set_state(TrayState.PAUSED)
-                if not controller.wait_while_paused():
+                keep_running = (
+                    controller.wait_while_paused(wake_event=timers.due_event)
+                    if timers.has_active() else controller.wait_while_paused()
+                )
+                if not keep_running:
                     break
-                if refresh_audio_on_resume:
-                    _refresh_audio_devices()
-                    refresh_audio_on_resume = False
-                    audio_recovery_attempted = True
+                if timers.has_expired():
+                    continue
+            if refresh_audio_on_resume:
+                _refresh_audio_devices()
+                refresh_audio_on_resume = False
+                audio_recovery_attempted = True
         # Après une question de Jarvis, une seule écoute sans wake word.
         awaiting_reply, follow_up = follow_up, False
         if controller is not None:
             controller.set_state(TrayState.LISTENING if awaiting_reply else TrayState.IDLE)
         try:
             if controller is not None:
-                audio = (
-                    stt.record_audio(stop_event=controller.stop_event)
-                    if awaiting_reply else wake_word.record_command(
-                        stop_event=controller.stop_event,
-                        pause_event=controller.pause_event,
-                        on_wake=lambda: controller.set_state(TrayState.LISTENING),
-                    )
-                )
+                if awaiting_reply:
+                    audio = stt.record_audio(stop_event=controller.stop_event)
+                else:
+                    record_kwargs = {
+                        "stop_event": controller.stop_event,
+                        "pause_event": controller.pause_event,
+                        "on_wake": lambda: controller.set_state(TrayState.LISTENING),
+                    }
+                    if timers.has_active():
+                        record_kwargs["alert_event"] = timers.due_event
+                    audio = wake_word.record_command(**record_kwargs)
+            elif awaiting_reply:
+                audio = stt.record_audio()
+            elif timers.has_active():
+                audio = wake_word.record_command(alert_event=timers.due_event)
             else:
-                audio = stt.record_audio() if awaiting_reply else wake_word.record_command()
+                audio = wake_word.record_command()
         except stt.AudioCaptureError as error:
             audio_recovery_attempted = False
             print(f"Capture audio interrompue : {error}")
@@ -703,6 +759,8 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                     break
                 if controller.pause_event.is_set():
                     continue
+            if timers.has_expired():
+                continue
             if awaiting_reply:
                 print("Pas de réponse, retour en veille.")
             else:
@@ -745,6 +803,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
         note_requests: set[str] = set()
         memory_requests: set[tuple[str, str]] = set()
         media_requests: set[tuple[str, str, str]] = set()
+        timer_requests: set[tuple] = set()
 
         while True:
             try:
@@ -786,6 +845,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                         media.control_volume,
                         media.control_app_volume,
                         media.control_playback,
+                        timers.manage_timer,
                     ],
                 )
             except (ollama.RequestError, ollama.ResponseError,
@@ -839,6 +899,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 memory_follow_up = False
                 consultation_only = True
                 media_requested = False
+                timer_requested = False
                 for tool_call in tool_calls:
                     function_name = tool_call.function.name
                     arguments = tool_call.function.arguments
@@ -860,6 +921,19 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                                 validation_error = "Erreur : commande multimédia déjà traitée ; non répétée."
                             else:
                                 media_requests.add(key)
+                    if function_name in TIMER_TOOLS:
+                        timer_requested = True
+                        if validation_error is None:
+                            action = arguments["action"]
+                            label_key = timers.normalize_label(arguments.get("label", "")).casefold()
+                            key = (
+                                (action, arguments["duration_seconds"], label_key)
+                                if action == "start" else (action, label_key)
+                            )
+                            if key in timer_requests:
+                                validation_error = "Erreur : minuteur déjà traité pendant cette demande ; non répété."
+                            else:
+                                timer_requests.add(key)
                     if validation_error is None and function_name in {"delete_note", "delete_task", "complete_task"}:
                         if re.search(
                             r"\b(?:toutes?|tous|l'ensemble)\b.*\b(?:notes?|tâches?)\b",
@@ -976,7 +1050,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                         "content": str(result),
                     })
 
-                if application_attempted or notes_requested or media_requested:
+                if application_attempted or notes_requested or media_requested or timer_requested:
                     answer = (
                         _present_consultation(client, user_input, executed_results)
                         if consultation_only else " ".join(spoken_results)

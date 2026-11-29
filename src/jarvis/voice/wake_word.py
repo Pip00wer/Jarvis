@@ -122,11 +122,14 @@ def record_command(
     stop_event: threading.Event | None = None,
     pause_event: threading.Event | None = None,
     on_wake: Callable[[], None] | None = None,
+    alert_event: threading.Event | None = None,
 ) -> NDArray[np.float32] | None:
     """Attend le wake word puis capture sa suite sans interrompre le flux micro."""
     if stop_event is not None and stop_event.is_set():
         return None
     if pause_event is not None and pause_event.is_set():
+        return None
+    if alert_event is not None and alert_event.is_set():
         return None
     model = _get_model()
     pre_frames = int(COMMAND_PRE_BUFFER_SECONDS * RATE / stt.CHUNK)
@@ -145,10 +148,14 @@ def record_command(
                 return None
             if not detected and pause_event is not None and pause_event.is_set():
                 return None
+            if not detected and alert_event is not None and alert_event.is_set():
+                return None
             audio, overflowed = stream.read(stt.CHUNK)
             if stop_event is not None and stop_event.is_set():
                 return None
             if not detected and pause_event is not None and pause_event.is_set():
+                return None
+            if not detected and alert_event is not None and alert_event.is_set():
                 return None
             if overflowed:
                 raise stt.AudioCaptureError(

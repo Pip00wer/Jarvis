@@ -159,8 +159,9 @@ normalement. Certaines erreurs de capture/transcription ou de transport Ollama
 permettent une nouvelle tentative.
 
 L'historique est limité à **20 demandes au maximum et à un budget de taille**.
-Les consignes et les 16 schémas d'outils occupent déjà environ 3 600 tokens
-Qwen : le contexte implicite de 4 096 tokens laissait trop peu de place à
+Les consignes et les 17 schémas d'outils occupent la réserve dédiée (autour de
+3 600 tokens Qwen à 16 outils, augmentée d'un schéma compact pour `manage_timer`) :
+le contexte implicite de 4 096 tokens laissait trop peu de place à
 l'historique et à la réponse. Jarvis demande désormais 8 192 tokens à Ollama,
 y compris pour la présentation des consultations et le comparatif de modèles.
 
@@ -197,8 +198,8 @@ Il ne relance pas automatiquement cette action.
 Le code autorise uniquement `get_current_time`, `open_application`, `add_note`,
 `get_recent_notes`, `search_notes`, `delete_note`, `add_task`, `get_today_tasks`,
 `get_tasks`, `get_tasks_for_date`, `delete_task`, `complete_task`,
-`get_completed_tasks`, `control_volume`, `control_app_volume` et
-`control_playback`, avec leurs arguments attendus.
+`get_completed_tasks`, `control_volume`, `control_app_volume`,
+`control_playback` et `manage_timer`, avec leurs arguments attendus.
 Les outils inconnus, les arguments supplémentaires
 ou les types invalides sont refusés avant toute exécution. Le modèle ne peut
 pas fournir un argument `confirmed` pour contourner l'autorisation.
@@ -519,6 +520,31 @@ Il n'y a **ni rappel automatique, ni notification**.
 Une tâche passée reste dans les retards jusqu'à son achèvement ou sa suppression.
 Une date ancienne peut être saisie explicitement. Les limites de
 confidentialité et de sauvegarde des notes s'appliquent aussi aux tâches.
+
+## Minuteurs locaux
+
+Jarvis gère des minuteurs **en mémoire** (sans confirmation, sans persistance
+sur disque et sans nouvelle dépendance). Exemples après « Salut Jarvis » :
+
+- « Mets un minuteur de 10 minutes pour les pâtes. »
+- « Lance un minuteur de 30 secondes. »
+- « Combien de temps reste-t-il sur le minuteur pâtes ? »
+- « Quels minuteurs sont en cours ? »
+- « Annule le minuteur pâtes. » / « Annule tous les minuteurs. »
+
+La durée est validée entre **1 seconde et 24 heures** (entier en secondes),
+avec un maximum de **10 minuteurs simultanés** et un libellé optionnel jusqu'à
+80 caractères. En cas d'ambiguïté lors d'une annulation, Jarvis liste les
+minuteurs correspondants avec leur numéro et demande « Lequel voulez-vous
+annuler ? » (écoute de suivi directe, sans nouveau wake word).
+
+À l'échéance, Jarvis joue un bref carillon dédié généré en mémoire
+(`TIMER_SOUND_VOLUME` dans [config.py](src/jarvis/config.py)) puis annonce le
+minuteur terminé par synthèse vocale. Si Jarvis est en veille ou en pause micro
+dans la barre système, l'alerte se déclenche proprement sans ouvrir ni laisser
+ouvert le microphone ; si une commande est déjà en cours, l'annonce passe
+juste après la fin du tour. Tous les minuteurs en cours sont annulés à la
+fermeture de Jarvis.
 
 ## Écoute vocale
 

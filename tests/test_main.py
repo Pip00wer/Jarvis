@@ -844,6 +844,7 @@ class NotesOrchestrationTests(TestCase):
             "control_volume", "control_playback",
             "control_app_volume",
             "complete_task", "get_completed_tasks",
+            "manage_timer",
         })
         tool_result = next(
             message["content"] for message in self.client.chat.call_args.kwargs["messages"]
@@ -1398,3 +1399,190 @@ class StartupTests(TestCase):
         )
         main_module.tts.initialize.assert_not_called()
         main_module.sd.check_input_settings.assert_not_called()
+
+
+class MainTimerTests(TestCase):
+    def setUp(self):
+        self.client = MagicMock()
+        self.client.__enter__.return_value = self.client
+        self.addCleanup(main_module.timers.clear_all)
+        patches = (
+            patch.object(main_module, "_prepare", return_value=self.client),
+            patch.object(main_module.tts, "speak", return_value=True),
+            patch.object(main_module.tts, "play_timer_sound", return_value=True),
+            patch.object(main_module.tts, "close"),
+            patch.object(main_module.stt, "unload"),
+            patch.object(main_module.stt, "record_audio", return_value="audio"),
+            patch.object(main_module.stt, "audio_transcription", return_value="exit"),
+        )
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tool_call(self, name, arguments):
+        return SimpleNamespace(function=SimpleNamespace(name=name, arguments=arguments))
+
+    def respond_with_tools(self, *calls):
+        return SimpleNamespace(
+            message=SimpleNamespace(content="", tool_calls=list(calls)),
+        )
+
+    def test_validate_manage_timer_rejects_invalid_arguments(self):
+        invalid_calls = (
+            {},
+            {"action": "start"},
+            {"action": "start", "duration_seconds": 0},
+            {"action": "start", "duration_seconds": 60, "extra": 1},
+            {"action": "status", "duration_seconds": 60},
+            {"action": "cancel_all", "label": "pâtes"},
+            {"action": "pause"},
+        )
+        for args in invalid_calls:
+            with self.subTest(args=args):
+                error = main_module._validate_tool_call("manage_timer", args)
+                self.assertIsNotNone(error)
+                self.assertIn("Erreur", error)
+
+        self.assertIsNone(
+            main_module._validate_tool_call(
+                "manage_timer", {"action": "start", "duration_seconds": 120, "label": "pâtes"},
+            )
+        )
+
+    def test_duplicate_timer_start_runs_once_and_clears_on_exit(self):
+        started_handles = []
+
+        class FakeHandle:
+            def __init__(self, interval, callback, args=()):
+                self.interval = interval
+                self.callback = callback
+                self.args = args
+                self.daemon = False
+                self.cancelled = False
+
+            def start(self):
+                started_handles.append(self)
+
+            def cancel(self):
+                self.cancelled = True
+
+        manager = main_module.timers.TimerManager(timer_factory=FakeHandle)
+        record_calls = []
+
+        def fake_record_command(**kwargs):
+            record_calls.append(kwargs)
+            return "audio"
+
+        main_module.stt.audio_transcription.side_effect = [
+            "Mets un minuteur de 5 minutes pour les pâtes", "exit",
+        ]
+        self.client.chat.return_value = self.respond_with_tools(
+            self.tool_call("manage_timer", {"action": "start", "duration_seconds": 300, "label": "pâtes"}),
+            self.tool_call("manage_timer", {"action": "start", "duration_seconds": 300, "label": "pâtes"}),
+        )
+
+        with (
+            patch.object(main_module.timers, "_manager", manager),
+            patch.object(main_module.timers, "due_event", manager.due_event),
+            patch.object(main_module.wake_word, "record_command", side_effect=fake_record_command),
+        ):
+            self.assertEqual(main_module.main(), 0)
+
+        self.assertEqual(len(started_handles), 1)
+        self.assertTrue(started_handles[0].cancelled)
+        self.assertEqual(record_calls[0], {})
+        self.assertEqual(record_calls[1], {"alert_event": manager.due_event})
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertIn(
+            "Minuteur pâtes lancé pour 5 minutes. Erreur : minuteur déjà traité pendant cette demande ; non répété.",
+            spoken,
+        )
+
+    def test_expired_timer_wakes_idle_loop_and_announces_without_no_command_error(self):
+        started_handles = []
+
+        class FakeHandle:
+            def __init__(self, interval, callback, args=()):
+                self.callback = callback
+                self.args = args
+                self.daemon = False
+                self.cancelled = False
+
+            def start(self):
+                started_handles.append(self)
+
+            def cancel(self):
+                self.cancelled = True
+
+            def fire(self):
+                if not self.cancelled:
+                    self.callback(*self.args)
+
+        manager = main_module.timers.TimerManager(timer_factory=FakeHandle)
+        step = 0
+
+        def fake_record_command(**kwargs):
+            nonlocal step
+            step += 1
+            if step == 1:
+                return "start audio"
+            if step == 2:
+                self.assertIs(kwargs.get("alert_event"), manager.due_event)
+                started_handles[0].fire()
+                return None
+            return "exit audio"
+
+        main_module.stt.audio_transcription.side_effect = [
+            "Mets un minuteur de 10 secondes", "exit",
+        ]
+        self.client.chat.return_value = self.respond_with_tools(
+            self.tool_call("manage_timer", {"action": "start", "duration_seconds": 10}),
+        )
+
+        with (
+            patch.object(main_module.timers, "_manager", manager),
+            patch.object(main_module.timers, "due_event", manager.due_event),
+            patch.object(main_module.wake_word, "record_command", side_effect=fake_record_command),
+        ):
+            self.assertEqual(main_module.main(), 0)
+
+        main_module.tts.play_timer_sound.assert_called_once_with()
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertIn("Minuteur lancé pour 10 secondes.", spoken)
+        self.assertIn("Le minuteur de 10 secondes est terminé.", spoken)
+        self.assertNotIn("Je n'ai pas entendu de commande.", spoken)
+
+    def test_ambiguous_timer_cancel_opens_follow_up_without_wake_word(self):
+        class FakeHandle:
+            def __init__(self, interval, callback, args=()):
+                self.daemon = False
+
+            def start(self):
+                pass
+
+            def cancel(self):
+                pass
+
+        manager = main_module.timers.TimerManager(timer_factory=FakeHandle)
+        manager.start(120, "thé vert")
+        manager.start(240, "thé noir")
+
+        main_module.stt.audio_transcription.side_effect = ["Annule le minuteur thé", "1", "exit"]
+        self.client.chat.side_effect = [
+            self.respond_with_tools(self.tool_call("manage_timer", {"action": "cancel", "label": "thé"})),
+            self.respond_with_tools(self.tool_call("manage_timer", {"action": "cancel", "label": "1"})),
+        ]
+
+        with (
+            patch.object(main_module.timers, "_manager", manager),
+            patch.object(main_module.timers, "due_event", manager.due_event),
+            patch.object(main_module.wake_word, "record_command", return_value="audio") as wake,
+        ):
+            self.assertEqual(main_module.main(), 0)
+
+        # 1er tour wake word + follow-up sans wake word ("1") + tour "exit".
+        self.assertEqual(wake.call_count, 2)
+        main_module.stt.record_audio.assert_called_once_with()
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertTrue(any("Lequel voulez-vous annuler ?" in text for text in spoken))
+        self.assertIn("Minuteur thé vert annulé.", spoken)
