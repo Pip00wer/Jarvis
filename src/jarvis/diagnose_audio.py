@@ -72,10 +72,11 @@ def diagnose(duration: float, device: int | None, gain: float) -> None:
             samples = audio[:, 0].copy()
             levels.append(samples)
             pcm = wake_word.to_pcm16(samples, gain)
+            raw_pcm = pcm if gain == 1 else wake_word.to_pcm16(samples, 1.0)
             prediction_score, raw_score = wake_word.prediction_scores(model, pcm)
             maximum_score = max(maximum_score, raw_score)
             peak_score = max(peak_score, raw_score)
-            for frame in np.split(pcm, 4):
+            for frame in np.split(raw_pcm, 4):
                 vad_frames += int(voice_activity.is_speech(frame.tobytes(), wake_word.RATE))
                 total_vad_frames += 1
             if gate.update(prediction_score, raw_score):

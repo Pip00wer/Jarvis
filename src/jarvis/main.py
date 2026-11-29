@@ -10,7 +10,7 @@ from jarvis.config import (
     OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST, OLLAMA_KEEP_ALIVE_SECONDS, OLLAMA_MODEL,
     PIPER_CONFIG, PIPER_MODEL,
     SYSTEM_TOOLS_TOKEN_BUDGET,
-    WHISPER_FILES, WHISPER_MODEL, require_files,
+    WHISPER_FILES, WHISPER_MODEL, get_wake_word_gain, require_files,
 )
 from jarvis.runtime import RuntimeController, TrayState
 from jarvis.tools import application, media, notes, time, shutdown
@@ -521,6 +521,7 @@ def _check_local_model(model: str) -> None:
 
 
 def _prepare() -> ollama.Client:
+    get_wake_word_gain()
     require_files((
         PIPER_MODEL, PIPER_CONFIG, *wake_word.WAKEWORD_PATHS,
         *(WHISPER_MODEL / name for name in WHISPER_FILES),
@@ -534,6 +535,23 @@ def _prepare() -> ollama.Client:
     return ollama.Client(
         host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
     )
+
+
+def _refresh_audio_devices() -> None:
+    """Rafraîchit l'énumération PortAudio après une perte ou un changement de micro."""
+    terminate = getattr(sd, "_terminate", None)
+    initialize = getattr(sd, "_initialize", None)
+    if not callable(terminate) or not callable(initialize):
+        return
+    try:
+        terminate()
+    except (sd.PortAudioError, OSError) as error:
+        print(f"Réinitialisation audio ignorée : {error}")
+        return
+    try:
+        initialize()
+    except (sd.PortAudioError, OSError) as error:
+        print(f"Réinitialisation audio échouée : {error}")
 
 
 def _say(text: str) -> None:
@@ -610,6 +628,8 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
     follow_up = False
     follow_up_source = ""
     follow_up_start = 1
+    refresh_audio_on_resume = False
+    audio_recovery_attempted = False
 
     while active:
         if controller is not None:
@@ -617,9 +637,14 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 break
             if controller.pause_event.is_set():
                 follow_up = False
+                follow_up_source = ""
                 controller.set_state(TrayState.PAUSED)
                 if not controller.wait_while_paused():
                     break
+                if refresh_audio_on_resume:
+                    _refresh_audio_devices()
+                    refresh_audio_on_resume = False
+                    audio_recovery_attempted = True
         # Après une question de Jarvis, une seule écoute sans wake word.
         awaiting_reply, follow_up = follow_up, False
         if controller is not None:
@@ -637,9 +662,38 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
             else:
                 audio = stt.record_audio() if awaiting_reply else wake_word.record_command()
         except stt.AudioCaptureError as error:
+            audio_recovery_attempted = False
             print(f"Capture audio interrompue : {error}")
             _say("La capture audio a échoué. Réessayons.")
             continue
+        except sd.PortAudioError as error:
+            if controller is None:
+                raise
+            if controller.stop_event.is_set():
+                break
+            follow_up = False
+            follow_up_source = ""
+            if controller.pause_event.is_set():
+                refresh_audio_on_resume = True
+                continue
+            if not audio_recovery_attempted:
+                audio_recovery_attempted = True
+                print(
+                    f"Microphone interrompu ({error}) ; "
+                    "tentative de réinitialisation audio..."
+                )
+                _refresh_audio_devices()
+                continue
+            print(
+                f"Microphone indisponible ({error}). "
+                "Écoute mise en pause ; vérifiez le micro puis cliquez sur "
+                "« Reprendre l'écoute » dans la barre système."
+            )
+            refresh_audio_on_resume = True
+            controller.set_paused(True)
+            controller.set_state(TrayState.PAUSED)
+            continue
+        audio_recovery_attempted = False
         if audio is None:
             if controller is not None:
                 if controller.stop_event.is_set():

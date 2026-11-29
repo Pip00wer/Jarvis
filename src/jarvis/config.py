@@ -40,7 +40,16 @@ def parse_wake_word_gain(raw: str | None, default: float = DEFAULT_WAKE_WORD_GAI
     return value
 
 
-WAKE_WORD_GAIN = parse_wake_word_gain(os.environ.get("JARVIS_WAKE_WORD_GAIN"))
+def get_wake_word_gain() -> float:
+    return parse_wake_word_gain(os.environ.get("JARVIS_WAKE_WORD_GAIN"))
+
+
+def __getattr__(name: str):
+    if name == "WAKE_WORD_GAIN":
+        return get_wake_word_gain()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 WAKE_SOUND_ENABLED = True
 WAKE_SOUND_VOLUME = 0.28
 # Prompt système et schémas : environ 3 600 tokens Qwen, marge comprise.
