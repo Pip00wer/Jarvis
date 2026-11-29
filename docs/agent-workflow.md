@@ -33,7 +33,7 @@ Pour du travail en parallèle, attribuer une branche ou un worktree séparé à 
 ## État connu au 29 novembre 2026
 
 - Dépôt : `Pip00wer/Jarvis`, branche principale `main`.
-- Dernier changement fusionné sur `main` : PR #20 (`feat-ldav-add-jarvis-executable-file`), lanceur pratique Windows (`launch_jarvis.cmd` + `jarvis.launcher`, démarrage auto d'Ollama si absent et raccourci Menu Démarrer opt-in), après la PR #19 (`fix/stt-whisper-unload-safety`, durcissement Windows du déchargement de Whisper après 60 secondes d'inactivité introduit en PR #15).
+- Derniers changements sur `main` : commit `d8c7d22` (gain wake word par défaut à `1.0` surchargeable via `JARVIS_WAKE_WORD_GAIN`), PR #22 (`feat/windows-system-tray`, mode discret dans la barre système Windows en Win32 pur via `pywin32`, journal en mémoire, pause micro et instance unique) et PR #21 (`feat/wake-word-chime`, carillon sonore discret non bloquant au réveil), après la PR #20 (lanceur pratique Windows) et la PR #19 (durcissement du déchargement de Whisper après 60 s d'inactivité).
 - `README.md` et le code actuel décrivent Piper ; d'anciennes instructions Copilot mentionnaient Edge TTS et ont été supprimées.
 - `PROJECT_STATUS.md` est à jour au 29 novembre 2026. Confronter systématiquement les sections historiques au code et au diff courant avant de reprendre une prochaine étape.
 - Les validations rapportées dans ce document ont été réalisées dans différents environnements. Ne pas les attribuer à la session courante ni les relancer implicitement.

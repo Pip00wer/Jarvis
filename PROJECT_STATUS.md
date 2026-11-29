@@ -28,7 +28,9 @@ implémenté et testé automatiquement ; notes SQLite locales implémentées et
 testées avec Ollama et audio synthétique, fonctionnement après relancement
 et recherche vocale confirmés par l'utilisateur ;
 Qwen3 8B retenu après comparaison locale pour la compréhension ;
-gain wake word 2,5 jugé satisfaisant par l'utilisateur, diagnostic disponible ;
+gain wake word passé à 1,0 par défaut (surchargeable via `JARVIS_WAKE_WORD_GAIN`,
+après relevés sans saturation sur Sonos Ace USB ; 2,5 conservé en option pour
+les micros plus faibles), diagnostic disponible ;
 capture wake word et demande sur un flux continu implémentée et testée
 sur audio synthétique, fonctionnement confirmé par l'utilisateur ;
 tâches datées et suppression confirmée des notes/tâches implémentées,
@@ -98,9 +100,11 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
 - Cycle : attente de « Jarvis » ou « Salut Jarvis » et capture de la demande sur un seul
   flux micro → transcription et retrait du préfixe → sortie locale ou Ollama →
   outils éventuels → réponse vocale. Aucune invite TTS entre réveil et demande.
-- Wake word : mono 16 kHz, blocs de 1 280 échantillons, gain d'entrée fixe de 2,5,
-  écrêtage sûr avant conversion PCM, seuil 0,5,
-  `patience=2` ; réarmement après cinq scores bruts consécutifs `<=0,3`.
+- Wake word : mono 16 kHz, blocs de 1 280 échantillons, gain d'entrée par
+  défaut de 1,0 (surchargeable entre 1 et 8 via `JARVIS_WAKE_WORD_GAIN`),
+  écrêtage sûr avant conversion PCM, seuil 0,5, `patience=2` ; réarmement après
+  cinq scores bruts consécutifs `<=0,3` ; bref carillon non bloquant en mémoire
+  (~110 ms, désactivable via `WAKE_SOUND_ENABLED`) à la détection.
 - Demande après réveil : tampon circulaire de 3 secondes, fenêtre minimale
   de 3 secondes après détection avant arrêt pour silence, puis arrêt après
   1,5 seconde de silence ; 20 secondes maximum, tampon compris.
