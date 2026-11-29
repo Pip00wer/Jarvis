@@ -1,6 +1,6 @@
 # État du projet Jarvis
 
-Dernière mise à jour documentaire : **29 novembre 2026** (dernières validations Windows consignées : **28 novembre 2026**).
+Dernière mise à jour : **29 novembre 2026** (validations automatiques et retour matériel Windows consignés : **29 novembre 2026**).
 
 
 ## Configuration des agents de code — 23 novembre 2026
@@ -51,6 +51,9 @@ auto d'Ollama si absent et raccourci Menu Démarrer opt-in) implémenté, testé
 automatiquement avec mocks, validé en réel sous Windows (démarrage à froid
 d'`ollama serve`, détachement sans `ResourceWarning`, création/suppression de
 `Jarvis.lnk`) et fonctionnement confirmé au micro/haut-parleurs par l'utilisateur ;
+signal sonore discret au réveil (carillon en mémoire non bloquant via
+`pygame.mixer.Sound`, non fatal) implémenté, testé automatiquement avec mocks
+et sortie virtuelle `pygame-ce`, et fonctionnement confirmé par l'utilisateur ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -1475,6 +1478,47 @@ Limites restantes : `ollama serve` lancé automatiquement reste actif après
 fermeture de Jarvis (partageable par d'autres outils locaux).
 Fusionné dans `main` via la PR #20 (`feat-ldav-add-jarvis-executable-file`,
 commit `42a3374`).
+
+## Signal sonore discret au réveil — 29 novembre 2026
+
+Lot A sur la branche `feat/wake-word-chime`, sans nouvelle dépendance ni fichier
+audio binaire ajouté au dépôt.
+
+- [config.py](src/jarvis/config.py) : ajoute `WAKE_SOUND_ENABLED = True` et
+  `WAKE_SOUND_VOLUME = 0.28`.
+- [text_to_speech.py](src/jarvis/voice/text_to_speech.py) : synthétise en
+  mémoire un court carillon doux à deux notes (~110 ms, 22 050 Hz mono PCM 16 bits,
+  fondu cosinus anti-clic), mis en cache dans un `pygame.mixer.Sound` et joué
+  de façon non bloquante par `play_wake_sound()` uniquement si le mixer est déjà
+  initialisé et le signal activé. Tout échec de volume ou de lecture est
+  journalisé, invalide le cache et reste **non fatal**. `close()` réinitialise
+  le cache avant `pygame.mixer.quit()`.
+- [wake_word.py](src/jarvis/voice/wake_word.py) : appelle `tts.play_wake_sound()`
+  dès la détection du wake word dans `record_command()` (uniquement sur réveil,
+  pas sur écoute de suivi, confirmation ou diagnostic audio).
+- [test_text_to_speech.py](tests/test_text_to_speech.py) et
+  [test_continuous_capture.py](tests/test_continuous_capture.py) : 7 nouveaux
+  tests unitaires avec mocks couvrant la forme d'onde anti-clic, le cache et le
+  volume, la désactivation / mixer non initialisé, les volumes invalides, les
+  erreurs non fatales avec réinitialisation du cache, le nettoyage dans `close()`,
+  l'appel au réveil et la poursuite de capture si le bip échoue.
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+  **285 tests découverts, 263 réussis, 22 intégrations ignorées** en 5,683 s
+  (tous effets matériels simulés, aucun `ResourceWarning`).
+- `uv run --offline --no-sync python -m compileall -q src tests` : réussi.
+- Vérification sur sortie audio virtuelle `pygame-ce` (`SDL_AUDIODRIVER=dummy`,
+  `-W error::ResourceWarning`, sans haut-parleurs) : chargement et lecture de
+  `play_wake_sound()` réussis (`0,11 s`), réinitialisation du cache après `close()`.
+
+Retour utilisateur du 29 novembre 2026 : l'utilisateur confirme que le signal
+sonore discret au réveil fonctionne (« Parfait ça fonctionne nickel »). Le
+nombre d'essais et les conditions précises ne sont pas détaillés. Aucun test
+automatique réexécuté pour cet ajout documentaire.
+
+Limites restantes : usage validé au casque ; le comportement sur haut-parleurs
+forts reste à apprécier si utilisé sans casque. Aucun commit ni push.
 
 ## Essais matériels rapportés par l'utilisateur
 

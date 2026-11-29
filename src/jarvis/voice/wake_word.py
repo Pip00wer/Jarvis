@@ -6,6 +6,7 @@ from numpy.typing import NDArray
 import sounddevice as sd
 
 from . import speech_to_text as stt
+from . import text_to_speech as tts
 from . import voice_activity as va
 
 # ============================================================
@@ -149,6 +150,7 @@ def record_command() -> NDArray[np.float32]:
                 if detected:
                     frames.extend(pre_buffer)
                     stt.preload()
+                    tts.play_wake_sound()
                     print("Wake word détecté, poursuivez votre demande.")
                 continue
 

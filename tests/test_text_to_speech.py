@@ -7,6 +7,8 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 import wave
 
+import numpy as np
+
 from jarvis.voice import text_to_speech as tts
 
 
@@ -24,6 +26,7 @@ class TextToSpeechTests(TestCase):
         self.voice.synthesize_wav.side_effect = synthesize
         patches = (
             patch.object(tts, "_voice", None),
+            patch.object(tts, "_wake_sound", None),
             patch.object(tts, "require_files"),
             patch.object(tts.PiperVoice, "load", return_value=self.voice),
             patch.object(tts.pygame, "mixer"),
@@ -107,4 +110,94 @@ class TextToSpeechTests(TestCase):
     def test_close_releases_mixer(self):
         tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
         tts.close()
+        tts.pygame.mixer.quit.assert_called_once()
+
+    def test_wake_chime_wav_is_short_mono_pcm_without_clicks(self):
+        raw_wav = tts._build_wake_chime_wav()
+        with wave.open(BytesIO(raw_wav), "rb") as wav_file:
+            self.assertEqual(wav_file.getnchannels(), 1)
+            self.assertEqual(wav_file.getsampwidth(), 2)
+            self.assertEqual(wav_file.getframerate(), tts._WAKE_CHIME_RATE)
+            duration = wav_file.getnframes() / wav_file.getframerate()
+            self.assertGreaterEqual(duration, 0.08)
+            self.assertLessEqual(duration, 0.15)
+            samples = np.frombuffer(wav_file.readframes(wav_file.getnframes()), dtype="<i2")
+
+        self.assertGreater(int(np.max(np.abs(samples))), 1000)
+        self.assertEqual(int(samples[0]), 0)
+        self.assertEqual(int(samples[-1]), 0)
+
+    def test_play_wake_sound_reuses_cached_sound_and_sets_volume(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        sound = Mock()
+        captured_wavs = []
+
+        def build_sound(source):
+            self.assertIsInstance(source, BytesIO)
+            captured_wavs.append(source.read())
+            return sound
+
+        tts.pygame.mixer.Sound.side_effect = build_sound
+
+        self.assertTrue(tts.play_wake_sound())
+        self.assertTrue(tts.play_wake_sound())
+
+        self.assertEqual(tts.pygame.mixer.Sound.call_count, 1)
+        self.assertEqual(len(captured_wavs), 1)
+        with wave.open(BytesIO(captured_wavs[0]), "rb") as wav_file:
+            self.assertGreater(wav_file.getnframes(), 0)
+        self.assertEqual(sound.set_volume.call_count, 2)
+        sound.set_volume.assert_called_with(tts.WAKE_SOUND_VOLUME)
+        self.assertEqual(sound.play.call_count, 2)
+        tts.pygame.mixer.music.play.assert_not_called()
+
+    def test_play_wake_sound_skips_when_disabled_zero_volume_or_mixer_closed(self):
+        self.assertFalse(tts.play_wake_sound())
+        tts.pygame.mixer.init.assert_not_called()
+        tts.pygame.mixer.Sound.assert_not_called()
+
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        with patch.object(tts, "WAKE_SOUND_ENABLED", False):
+            self.assertFalse(tts.play_wake_sound())
+        with patch.object(tts, "WAKE_SOUND_VOLUME", 0.0):
+            self.assertFalse(tts.play_wake_sound())
+        tts.pygame.mixer.Sound.assert_not_called()
+
+    def test_play_wake_sound_rejects_invalid_volume_without_raising(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        for bad_volume in (-0.1, 1.5, float("nan"), float("inf"), True):
+            with self.subTest(bad_volume=bad_volume):
+                output = StringIO()
+                with (
+                    patch.object(tts, "WAKE_SOUND_VOLUME", bad_volume),
+                    redirect_stdout(output),
+                ):
+                    self.assertFalse(tts.play_wake_sound())
+                self.assertIn("signal sonore", output.getvalue())
+        tts.pygame.mixer.Sound.assert_not_called()
+
+    def test_play_wake_sound_error_is_non_fatal_and_resets_cache(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        failing_sound = Mock()
+        failing_sound.play.side_effect = tts.pygame.error("channel busy")
+        working_sound = Mock()
+        tts.pygame.mixer.Sound.side_effect = [failing_sound, working_sound]
+
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(tts.play_wake_sound())
+        self.assertIn("channel busy", output.getvalue())
+        self.assertIsNone(tts._wake_sound)
+
+        self.assertTrue(tts.play_wake_sound())
+        working_sound.play.assert_called_once_with()
+
+    def test_close_resets_cached_wake_sound(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        tts.pygame.mixer.Sound.return_value = Mock()
+        self.assertTrue(tts.play_wake_sound())
+        self.assertIsNotNone(tts._wake_sound)
+
+        tts.close()
+        self.assertIsNone(tts._wake_sound)
         tts.pygame.mixer.quit.assert_called_once()
