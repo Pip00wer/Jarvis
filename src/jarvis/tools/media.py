@@ -209,16 +209,12 @@ def validate_volume(action: object, value: object = 10) -> None:
 
 def control_volume(action: str, value: float = 10) -> str:
     """
-    Contrôle le volume général Windows, sur demande explicite et sans confirmation.
+    Règle ou lit le volume général Windows (sans confirmation).
 
     Args:
-        action: set pour un pourcentage absolu ; change pour ajouter/retirer des
-            points (baisse simple : -10, hausse simple : 10) ; scale pour multiplier
-            le volume actuel (moitié : 0.5, quart : 0.25, double : 2) ;
-            mute/unmute pour couper/rétablir le son ; get pour lire le niveau.
-        value: set entre 0 et 100 ; change entre -100 et 100 ; scale entre 0 et 2.
-            Pour mute, unmute et get, omettre value. Le résultat est borné à 0–100.
-            Changer le niveau ne désactive pas le mode muet.
+        action: set (pourcentage 0-100), change (variation en points), scale (facteur 0-2),
+            mute, unmute ou get.
+        value: Requis pour set/change/scale ; omettre pour mute/unmute/get.
     """
     validate_volume(action, value)
     with _endpoint_volume() as endpoint:
@@ -254,18 +250,13 @@ def normalize_app_name(value: object) -> str:
 
 def control_app_volume(app_name: str, action: str, value: float = 10) -> str:
     """
-    Règle ou consulte le volume d'une application, sans modifier le volume général.
+    Règle ou lit le volume d'une application précise (jamais le volume général ni la lecture).
 
     Args:
-        app_name: Nom de l'exécutable demandé, par exemple Spotify, Discord,
-            Firefox, chrome ou msedge, sans chemin. Toutes ses sessions sur
-            la sortie Windows par défaut sont traitées, pas un onglet précis.
-        action: set pour un niveau absolu, change pour varier en points (-10
-            pour baisse simple, 10 pour hausse), scale pour multiplier le
-            niveau actuel (moitié 0.5, quart 0.25, réduction d'un quart 0.75,
-            double 2), mute, unmute ou get. Sans confirmation.
-        value: set entre 0 et 100, change entre -100 et 100, scale entre 0 et 2.
-            Omettre pour mute/unmute/get. Bornes 0–100 et mode muet indépendant.
+        app_name: Nom de l'application (ex. Spotify, Discord, Chrome, Firefox), sans chemin.
+        action: set (pourcentage 0-100), change (variation en points), scale (facteur 0-2),
+            mute, unmute ou get.
+        value: Requis pour set/change/scale ; omettre pour mute/unmute/get.
     """
     query = normalize_app_name(app_name)
     validate_volume(action, value)
@@ -309,13 +300,11 @@ def _shell_window() -> int:
 
 def control_playback(action: str) -> str:
     """
-    Envoie une commande multimédia Windows au lecteur géré par Windows, sans confirmation.
+    Envoie une commande de lecture multimédia Windows (sans confirmation, même si un lecteur ou Chrome est nommé).
 
     Args:
-        action: play pour reprendre, pause pour mettre en pause (pas une bascule),
-            play_pause pour basculer seulement si explicitement demandé,
-            next pour le morceau suivant, previous pour le précédent.
-            Ne choisit ni chanson ni application et ne lance pas un lecteur.
+        action: play (reprendre), pause (pas une bascule), play_pause (bascule
+            explicite), next (suivant) ou previous (précédent).
     """
     if not isinstance(action, str) or action not in PLAYBACK_COMMANDS:
         raise ValueError("Commande de lecture inconnue.")

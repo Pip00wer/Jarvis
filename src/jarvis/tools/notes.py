@@ -115,12 +115,10 @@ def _format_notes(rows: list[sqlite3.Row]) -> str:
 
 def add_note(content: str) -> str:
     """
-    Enregistre une note locale uniquement sur demande explicite de l'utilisateur.
-
-    Ne mémorise jamais automatiquement une conversation.
+    Enregistre une note locale sur demande explicite.
 
     Args:
-        content: Texte à noter, fidèle à la demande, de 1 à 1000 caractères.
+        content: Texte exact (1 à 1000 car.).
     """
     text = validate_text(content, "Le contenu de la note", MAX_NOTE_LENGTH)
     with _connect() as connection:
@@ -133,7 +131,7 @@ def add_note(content: str) -> str:
 
 
 def get_recent_notes() -> str:
-    """Lit les cinq dernières notes locales, de la plus récente à la plus ancienne."""
+    """Lit les 5 dernières notes locales."""
     with _connect() as connection:
         rows = connection.execute(
             "SELECT id, content, created_at FROM notes ORDER BY id DESC LIMIT ?",
@@ -146,12 +144,10 @@ def get_recent_notes() -> str:
 
 def search_notes(query: str) -> str:
     """
-    Recherche un texte dans les notes locales, sans distinction de casse ou d'accents.
-
-    Renvoie au maximum cinq notes, de la plus récente à la plus ancienne.
+    Recherche un texte dans les notes (5 résultats max).
 
     Args:
-        query: Texte à rechercher dans les notes, de 1 à 200 caractères.
+        query: Mots recherchés (1 à 200 car.).
     """
     text = validate_text(query, "La recherche", MAX_QUERY_LENGTH)
     with _connect() as connection:
@@ -214,18 +210,12 @@ def resolve_due_date(value: str) -> date:
 
 def add_task(content: str, due_date: str) -> str:
     """
-    Ajoute une tâche datée uniquement sur demande explicite, sans créer de rappel.
+    Ajoute une tâche datée sur demande explicite.
 
     Args:
-        content: Texte exact de la tâche extrait de la demande, maximum 1000 caractères.
-        due_date: Expression exacte de la date donnée par l'utilisateur : aujourd'hui,
-            ce matin, cet après-midi, cette après-midi, ce soir, demain,
-            après-demain, lundi à dimanche, vendredi prochain, le 3 novembre,
-            le trois novembre 2026, JJ/MM/AAAA ou AAAA-MM-JJ.
-            Sans année : prochaine occurrence, aujourd'hui inclus.
-            Jour prochain : jour de la semaine suivante (lundi à dimanche).
-            Les moments de la journée désignent aujourd'hui, sans horaire.
-            Ne jamais inventer une date ; demander une précision si elle manque.
+        content: Texte exact de la tâche (1 à 1000 car.).
+        due_date: Expression de date copiée telle quelle (ex. aujourd'hui, ce soir,
+            demain, vendredi prochain, le 3 novembre, JJ/MM/AAAA).
     """
     text = validate_text(content, "Le contenu de la tâche", MAX_NOTE_LENGTH)
     due = resolve_due_date(due_date)
@@ -239,7 +229,7 @@ def add_task(content: str, due_date: str) -> str:
 
 
 def get_today_tasks() -> str:
-    """Lit les tâches à faire aujourd'hui et en retard, sans les tâches terminées."""
+    """Lit les tâches à faire aujourd'hui et en retard."""
     today = local_today().isoformat()
     sections = []
     with _connect() as connection:
@@ -262,24 +252,22 @@ def get_today_tasks() -> str:
 
 def get_tasks(offset: int = 0) -> str:
     """
-    Liste cinq tâches non terminées par date croissante, y compris futures, avec leur numéro.
+    Liste 5 tâches à faire (y compris futures) par date.
 
     Args:
-        offset: Nombre de tâches à passer, zéro pour la première page, puis 5, 10, etc.
+        offset: Décalage de pagination (0, 5, 10…).
     """
     return _task_page(offset)
 
 
 def get_tasks_for_date(due_date: str, offset: int = 0) -> str:
     """
-    Consulte les tâches non terminées d'une date, sans les retards des autres jours.
+    Consulte les tâches à faire d'un jour précis (sans retards).
 
     Args:
-        due_date: Expression de date copiée de la demande : demain, après-demain,
-            lundi à dimanche, aujourd'hui, ce matin, cet après-midi, ce soir,
-            vendredi prochain, le 3 novembre (avec ou sans année),
-            JJ/MM/AAAA ou AAAA-MM-JJ. Ne pas calculer soi-même la date.
-        offset: Nombre de tâches à passer, zéro pour la première page, puis 5, 10, etc.
+        due_date: Date copiée telle quelle (demain, lundi, vendredi prochain,
+            le 3 novembre, JJ/MM/AAAA).
+        offset: Décalage de pagination (0, 5, 10…).
     """
     due = resolve_due_date(due_date)
     return f"Tâches du {due:%d/%m/%Y} :\n" + _task_page(offset, due)
@@ -287,10 +275,10 @@ def get_tasks_for_date(due_date: str, offset: int = 0) -> str:
 
 def get_completed_tasks(offset: int = 0) -> str:
     """
-    Consulte les tâches terminées conservées localement, cinq par page.
+    Consulte 5 tâches terminées.
 
     Args:
-        offset: Nombre de tâches à passer, zéro pour la première page, puis 5, 10, etc.
+        offset: Décalage de pagination (0, 5, 10…).
     """
     return _task_page(offset, completed=True)
 
@@ -341,15 +329,10 @@ def _select_rows(connection: sqlite3.Connection, table: str, text: str,
 
 def complete_task(selector: str) -> str:
     """
-    Marque une seule tâche comme terminée sans confirmation, sans la supprimer.
-
-    Utiliser uniquement si l'utilisateur déclare explicitement une tâche faite
-    ou demande de la terminer. Une ambiguïté ne modifie rien.
+    Marque une tâche unique comme terminée sans confirmation.
 
     Args:
-        selector: Numéro fourni explicitement, ou extrait exact de la demande
-            identifiant la tâche (par exemple Lucie dans « j'ai appelé Lucie »).
-            Ne pas inventer de numéro ni reformuler l'extrait.
+        selector: Numéro ou extrait exact copié de la demande.
     """
     text = validate_text(selector, "Le numéro ou le texte recherché", MAX_QUERY_LENGTH)
     with _connect() as connection:
