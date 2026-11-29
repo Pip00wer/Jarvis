@@ -294,16 +294,12 @@ def manage_timer(
     label: str = "",
 ) -> str:
     """
-    Gère les minuteurs locaux en mémoire sans confirmation.
+    Gère les minuteurs locaux en mémoire (sans confirmation).
 
     Args:
-        action: Action demandée : start pour lancer un minuteur, status pour
-            consulter le temps restant, cancel pour annuler un minuteur, ou
-            cancel_all pour annuler tous les minuteurs en cours.
-        duration_seconds: Durée entière en secondes (1 à 86400), uniquement
-            pour action=start.
-        label: Nom court optionnel du minuteur (ex. pâtes) ou numéro pour
-            cancel / status.
+        action: start, status, cancel ou cancel_all.
+        duration_seconds: Durée entière en secondes (1 à 86400), uniquement pour start.
+        label: Nom court optionnel (ex. pâtes) ou numéro pour cancel/status.
     """
     valid_action, duration, clean_label = validate_timer_arguments(
         action, duration_seconds=duration_seconds, label=label,

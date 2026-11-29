@@ -324,7 +324,7 @@ class MainWakeWordTests(TestCase):
 
         self.client.chat.side_effect = chat
         with patch.dict(main_module.available_functions, {
-            "get_current_time": Mock(return_value="Il est midi. " * 400),
+            "get_current_time": Mock(return_value="Il est midi. " * 1000),
         }) as tools:
             self.assertEqual(main_module.main(), 0)
             tools["get_current_time"].assert_called_once_with()
@@ -339,7 +339,7 @@ class MainWakeWordTests(TestCase):
         ))
 
     def test_oversized_request_is_reported_without_model_call(self):
-        main_module.stt.audio_transcription.side_effect = ["é" * 5000, "exit"]
+        main_module.stt.audio_transcription.side_effect = ["é" * 6000, "exit"]
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_not_called()
         self.assertTrue(any(
@@ -356,7 +356,7 @@ class MainWakeWordTests(TestCase):
         def chat(**kwargs):
             snapshots.append(list(kwargs["messages"]))
             if len(snapshots) == 1:
-                return self.response("Une longue explication. " * 140)
+                return self.response("Une longue explication. " * 450)
             if len(snapshots) == 2:
                 return self.response("Pour quel jour ?")
             return self.response("D'accord.")
@@ -501,15 +501,15 @@ class HistoryBudgetTests(TestCase):
     def test_utf8_and_tool_arguments_are_included_in_size(self):
         import ollama
 
-        plain = main_module._history_size([{"role": "user", "content": "e"}])
-        accented = main_module._history_size([{"role": "user", "content": "é"}])
-        self.assertEqual(accented, plain + 1)
+        plain = main_module._history_size([{"role": "user", "content": "e" * 10}])
+        accented = main_module._history_size([{"role": "user", "content": "é" * 10}])
+        self.assertGreater(accented, plain)
         call = ollama.Message(role="assistant", tool_calls=[
             ollama.Message.ToolCall(function=ollama.Message.ToolCall.Function(
                 name="add_note", arguments={"content": "é" * 100},
             )),
         ])
-        self.assertGreater(main_module._history_size([call]), 200)
+        self.assertGreater(main_module._history_size([call]), 120)
 
     def test_exact_budget_is_accepted_and_one_less_is_rejected_without_mutation(self):
         messages = [
@@ -562,7 +562,7 @@ class HistoryBudgetTests(TestCase):
 
     def test_oversized_consultation_uses_exact_results_with_warning(self):
         client = Mock()
-        results = ["Un résultat de consultation. " * 200]
+        results = ["Un résultat de consultation. " * 400]
         answer = main_module._present_consultation(client, "Lis mes notes.", results)
         client.chat.assert_not_called()
         self.assertEqual(

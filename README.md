@@ -158,18 +158,17 @@ retournent un code de sortie non nul ; `Ctrl+C` libère le mixer et termine
 normalement. Certaines erreurs de capture/transcription ou de transport Ollama
 permettent une nouvelle tentative.
 
-L'historique est limité à **20 demandes au maximum et à un budget de taille**.
-Les consignes et les 17 schémas d'outils occupent la réserve dédiée (autour de
-3 600 tokens Qwen à 16 outils, augmentée d'un schéma compact pour `manage_timer`) :
+L'historique est limité à **8 demandes au maximum et à un budget de taille**.
+Les consignes et les 17 schémas d'outils occupent la réserve dédiée (environ
+2 440 tokens Qwen3 mesurés après compaction du prompt et des docstrings) :
 le contexte implicite de 4 096 tokens laissait trop peu de place à
-l'historique et à la réponse. Jarvis demande désormais 8 192 tokens à Ollama,
+l'historique et à la réponse. Jarvis demande 8 192 tokens à Ollama,
 y compris pour la présentation des consultations et le comparatif de modèles.
 
-Sur ces 8 192 tokens, 4 096 sont réservés aux consignes et outils, et 512
+Sur ces 8 192 tokens, 2 816 sont réservés aux consignes et outils, et 512
 à la réponse. Pour les messages restants, le code compte prudemment un
-token par octet UTF-8 du JSON, avec une marge de 64 par message pour les
-balises : ce n'est pas un tokenizer exact et l'historique conservé est
-volontairement plus court que la capacité théorique.
+token pour deux octets UTF-8 du JSON, avec une marge de 24 par message pour les
+balises (~2× plus prudent que le ratio réel Qwen3, sans être un tokenizer exact).
 Avant chaque appel, les échanges les plus anciens sont retirés par blocs
 complets, avec leurs appels et résultats d'outils ; le retrait est signalé
 dans la console. Le message système et la demande en cours restent présents,

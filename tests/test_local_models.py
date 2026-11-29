@@ -929,3 +929,52 @@ class LocalNotesOllamaTests(TestCase):
                             expected_text in text and "café" in text.casefold() for text in spoken
                         ), spoken)
             self.assertIn("café", main.notes.get_recent_notes().casefold())
+
+    def test_real_model_routes_timer_requests_without_unrequested_actions(self):
+        import ollama
+        from jarvis import main
+        from jarvis.config import OLLAMA_HOST, OLLAMA_CONTEXT_TOKENS, OLLAMA_MODEL
+
+        cases = (
+            ("Mets un minuteur de 10 minutes pour les pâtes.", "manage_timer",
+             {"action": "start", "duration_seconds": 600, "label": "pâtes"}),
+            ("Lance un minuteur de 30 secondes.", "manage_timer",
+             {"action": "start", "duration_seconds": 30}),
+            ("Quels minuteurs sont en cours ?", "manage_timer", {"action": "status"}),
+            ("Annule tous les minuteurs.", "manage_timer", {"action": "cancel_all"}),
+            ("Mets un minuteur.", None, {}),
+            ("Ne lance pas de minuteur.", None, {}),
+        )
+        with ollama.Client(
+            host=OLLAMA_HOST, timeout=60, trust_env=False, follow_redirects=False,
+        ) as client:
+            for request, expected_tool, expected_args in cases:
+                with self.subTest(request=request):
+                    response = client.chat(
+                        model=OLLAMA_MODEL,
+                        messages=[
+                            {"role": "system", "content": main.SYSTEM_PROMPT},
+                            {"role": "user", "content": request},
+                        ],
+                        tools=list(main.available_functions.values()),
+                        think=False,
+                        options={
+                            "num_ctx": OLLAMA_CONTEXT_TOKENS,
+                            "num_predict": 512, "temperature": 0, "seed": 42,
+                        },
+                    )
+                    calls = response.message.tool_calls or []
+                    if expected_tool is None:
+                        self.assertEqual(calls, [], response.message.content)
+                        if request == "Mets un minuteur.":
+                            self.assertTrue(
+                                (response.message.content or "").rstrip().endswith("?"),
+                                response.message.content,
+                            )
+                    else:
+                        self.assertEqual(len(calls), 1, response.message.content)
+                        self.assertEqual(calls[0].function.name, expected_tool)
+                        arguments = calls[0].function.arguments
+                        self.assertIsNone(main._validate_tool_call(expected_tool, arguments))
+                        for key, value in expected_args.items():
+                            self.assertEqual(arguments.get(key), value, arguments)

@@ -68,8 +68,13 @@ implémentées, testées automatiquement avec mocks et pilote audio virtuel
 minuteurs locaux vocaux en mémoire (`timers.py`, carillon dédié et réveil
 propre en veille/pause) et capture `ValueError` en mode `--console`
 implémentés, testés automatiquement avec mocks et sortie virtuelle
-`pygame-ce`, et fonctionnement confirmé par l'utilisateur (mesure réelle
-du budget Qwen3 à 17 outils restante) ;
+`pygame-ce`, et fonctionnement confirmé par l'utilisateur ;
+optimisation des tokens prompt/outils et de la gestion mémoire conversationnelle
+(prompt + 17 outils réduits de 3 853 à 2 440 tokens Qwen3, réserve ramenée à
+2 816, estimation d'historique calibrée à 1 token / 2 octets UTF-8 + 24 et
+fenêtre à 8 tours) implémentée et validée par tests unitaires, benchmark
+`qwen3:8b` (18/18, médiane 0,26 s) et 12 tests d'intégration Qwen3 réels
+(outils simulés, incluant `manage_timer` et la session longue de 30 demandes) ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -184,10 +189,10 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   Le volume par application ajuste toutes les sessions d'un même exécutable
   sur la sortie par défaut, sans toucher au volume général. Une ambiguïté
   entre exécutables différents ou une application absente n'entraîne aucun réglage.
-- Historique limité à 20 demandes au maximum et à un budget de taille.
-  Contexte Ollama explicite de 8 192 tokens, réserve système/outils de 4 096,
-  réponse de 512 ; les messages restants sont majorés par leur taille JSON
-  UTF-8 avec 64 de marge par message. Suppression des anciens tours complets
+- Historique limité à 8 demandes au maximum et à un budget de taille.
+  Contexte Ollama explicite de 8 192 tokens, réserve système/outils de 2 816,
+  réponse de 512 ; les messages restants sont estimés à 1 token pour 2 octets
+  JSON UTF-8 avec 24 de marge par message. Suppression des anciens tours complets
   sans séparer leurs échanges d'outils ; consignes, demande en cours et
   clarifications préservées. Dépassement irréductible signalé sans appel LLM
   ni répétition automatique d'action.
@@ -1763,8 +1768,66 @@ individuel des scénarios et le nombre d'essais ne sont pas précisés ; aucun
 test automatique n'a été réexécuté pour cet ajout documentaire.
 
 Limites restantes : mesure exacte du prompt système + 17 outils avec Qwen3 réel
-(`JARVIS_TEST_OLLAMA=1`) par rapport à `SYSTEM_TOOLS_TOKEN_BUDGET = 4096`.
-Les minuteurs restent en mémoire et sont perdus à la fermeture de Jarvis.
+(`JARVIS_TEST_OLLAMA=1`) effectuée dans le lot d'optimisation tokens/mémoire
+ci-dessous. Les minuteurs restent en mémoire et sont perdus à la fermeture de
+Jarvis.
+
+## Optimisation des tokens prompt/outils et mémoire conversationnelle — 29 novembre 2026
+
+Objectif : réduire la surcharge de tokens fixes à 17 outils (qui atteignait
+**3 853 tokens** sur `qwen3:8b`, à 243 tokens du plafond 4 096) et mieux
+calibrer l'historique conversationnel sans casser aucun nom d'outil ni
+dégrader la précision de routage.
+
+Mesures réelles sur `qwen3:8b` local (`num_ctx=8192`, `think=False`,
+`temperature=0`, `seed=42`) sur la requête vierge « Ouvre Steam » :
+
+| Élément | Avant | Après | Gain |
+|---|---:|---:|---:|
+| `SYSTEM_PROMPT` | 7 219 car. (1 867 tokens) | 3 865 car. (1 034 tokens) | -833 tokens (-44,6 %) |
+| 17 schémas d'outils | 8 097 car. (1 967 tokens) | 5 875 car. (1 387 tokens) | -580 tokens (-29,5 %) |
+| Total prompt vierge (+19 base) | **3 853 tokens** | **2 440 tokens** | **-1 413 tokens (-36,7 %)** |
+| Max en session longue (30 demandes) | 4 019 tokens (à 16 outils) | **2 943 tokens** (à 17 outils) | -1 076 tokens (-26,8 %) |
+| Benchmark `benchmark_models` (18 cas) | 18/18, médiane 0,38 s | **18/18, médiane 0,26 s** | -31,6 % latence médiane |
+
+Changements appliqués (aucune dépendance ajoutée, les 17 noms d'outils conservés) :
+- [main.py](src/jarvis/main.py) : `SYSTEM_PROMPT` dédupliqué et structuré ;
+  docstrings de `open_application`, `delete_note` et `delete_task` compactées ;
+  `_history_size()` calibré à `(utf8_bytes + 1) // 2 + 24` (~2× plus prudent
+  que le ratio réel ~3,9 octets/token de Qwen3, au lieu de 1 octet = 1 token + 64).
+- [notes.py](src/jarvis/tools/notes.py), [media.py](src/jarvis/tools/media.py),
+  [timers.py](src/jarvis/tools/timers.py) : docstrings des outils dédupliquées
+  et allégées sans modifier leurs signatures ni validations.
+- [config.py](src/jarvis/config.py) : `SYSTEM_TOOLS_TOKEN_BUDGET` ramené de
+  `4096` à **`2816`** (~376 tokens de marge pour les évolutions) et
+  `MAX_HISTORY_TURNS` fixé à **`8`** (évite qu'une accumulation de 10–14 traces
+  d'actions identiques pousse Qwen3 8B à répéter une réponse textuelle sans
+  rappeler l'outil, tout en conservant davantage d'échanges utiles qu'auparavant).
+- [test_main.py](tests/test_main.py) : seuils de taille des tests d'historique
+  adaptés au nouveau budget.
+- [test_local_models.py](tests/test_local_models.py) : ajout de
+  `test_real_model_routes_timer_requests_without_unrequested_actions` pour
+  couvrir aussi le 17e outil (`manage_timer`) sur `qwen3:8b` réel.
+- Documentation alignée dans [README.md](README.md) et ce fichier.
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+  **335 tests découverts, 312 réussis, 23 intégrations ignorées** (aucun
+  `ResourceWarning`).
+- `uv run --offline --no-sync python -m jarvis.benchmark_models --models qwen3:8b --repeats 1` :
+  **18/18 routage, 18/18 arguments**, médiane **0,26 s**, max 1,17 s.
+- `JARVIS_TEST_OLLAMA=1` sur les 12 tests de routage, présentation, minuteurs
+  et session longue de `LocalNotesOllamaTests` dans
+  [test_local_models.py](tests/test_local_models.py) : **12/12 réussis** en
+  62,996 s (outils simulés, aucune action Windows réelle ; session de 30 demandes
+  à 2 943 tokens max).
+- `uv run --offline --no-sync python -m compileall -q src tests` et
+  `git diff --check` : réussis.
+
+Limites restantes : le test d'expiration 60 s (`test_real_model_unloads_while_listening_then_reloads_with_history`)
+et les essais au microphone physique n'ont pas été relancés dans ce lot ; les
+validations vocales réelles (qualité de compréhension en usage continu et wake
+word) restent à faire dans le lot suivant.
 
 ## Essais matériels rapportés par l'utilisateur
 
