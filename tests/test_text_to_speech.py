@@ -201,3 +201,93 @@ class TextToSpeechTests(TestCase):
         tts.close()
         self.assertIsNone(tts._wake_sound)
         tts.pygame.mixer.quit.assert_called_once()
+
+    def test_reinitialize_resets_wake_sound_and_restarts_mixer_without_reloading_voice(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        tts.pygame.mixer.Sound.return_value = Mock()
+        self.assertTrue(tts.play_wake_sound())
+        self.assertIsNotNone(tts._wake_sound)
+
+        events = []
+        tts.pygame.mixer.quit.side_effect = lambda: events.append("quit")
+        tts.pygame.mixer.init.side_effect = lambda: events.append("init")
+
+        tts.reinitialize()
+        self.assertEqual(events, ["quit", "init"])
+        self.assertIsNone(tts._wake_sound)
+        tts.PiperVoice.load.assert_not_called()
+
+        events.clear()
+        tts.pygame.mixer.quit.side_effect = tts.pygame.error("stale device")
+        tts.reinitialize()
+        self.assertEqual(events, ["init"])
+
+    def test_speak_reinitializes_mixer_once_on_transient_playback_error(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        tts._wake_sound = Mock()
+        loaded_payloads = []
+
+        def load(source, format_hint):
+            self.assertEqual(format_hint, "wav")
+            loaded_payloads.append(source.read())
+
+        tts.pygame.mixer.music.load.side_effect = load
+        tts.pygame.mixer.music.play.side_effect = [tts.pygame.error("device lost"), None]
+
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertTrue(tts.speak("Bonjour"))
+
+        self.assertIn("tentative de réinitialisation", output.getvalue())
+        self.voice.synthesize_wav.assert_called_once()
+        tts.pygame.mixer.quit.assert_called_once()
+        tts.pygame.mixer.init.assert_called_once()
+        self.assertIsNone(tts._wake_sound)
+        self.assertEqual(tts.pygame.mixer.music.play.call_count, 2)
+        self.assertEqual(len(loaded_payloads), 2)
+        self.assertGreater(len(loaded_payloads[0]), 0)
+        self.assertEqual(loaded_payloads[0], loaded_payloads[1])
+
+    def test_speak_fails_cleanly_when_playback_still_fails_after_reinitialize(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        tts.pygame.mixer.music.play.side_effect = tts.pygame.error("no output")
+
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(tts.speak("Bonjour"))
+
+        self.voice.synthesize_wav.assert_called_once()
+        tts.pygame.mixer.quit.assert_called_once()
+        tts.pygame.mixer.init.assert_called_once()
+        self.assertEqual(tts.pygame.mixer.music.play.call_count, 2)
+        self.assertIn("Erreur TTS locale", output.getvalue())
+
+    def test_speak_fails_cleanly_when_reinitialize_fails(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        tts.pygame.mixer.music.play.side_effect = tts.pygame.error("device lost")
+        tts.pygame.mixer.init.side_effect = tts.pygame.error("no audio device")
+
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(tts.speak("Bonjour"))
+
+        self.voice.synthesize_wav.assert_called_once()
+        tts.pygame.mixer.quit.assert_called_once()
+        tts.pygame.mixer.init.assert_called_once()
+        self.assertEqual(tts.pygame.mixer.music.play.call_count, 1)
+        self.assertIn("no audio device", output.getvalue())
+
+    def test_speak_skips_reinitialize_when_stop_event_is_set(self):
+        import threading
+
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        stop_event = threading.Event()
+
+        def fail_and_stop():
+            stop_event.set()
+            raise tts.pygame.error("interrupted")
+
+        tts.pygame.mixer.music.play.side_effect = fail_and_stop
+        self.assertTrue(tts.speak("Bonjour", stop_event=stop_event))
+        tts.pygame.mixer.quit.assert_not_called()
+        tts.pygame.mixer.init.assert_not_called()

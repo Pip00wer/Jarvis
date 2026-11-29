@@ -538,20 +538,23 @@ def _prepare() -> ollama.Client:
 
 
 def _refresh_audio_devices() -> None:
-    """Rafraîchit l'énumération PortAudio après une perte ou un changement de micro."""
+    """Rafraîchit PortAudio et la sortie audio pygame après perte ou changement de périphérique."""
     terminate = getattr(sd, "_terminate", None)
     initialize = getattr(sd, "_initialize", None)
-    if not callable(terminate) or not callable(initialize):
-        return
+    if callable(terminate) and callable(initialize):
+        try:
+            terminate()
+        except (sd.PortAudioError, OSError) as error:
+            print(f"Réinitialisation audio ignorée : {error}")
+        else:
+            try:
+                initialize()
+            except (sd.PortAudioError, OSError) as error:
+                print(f"Réinitialisation audio échouée : {error}")
     try:
-        terminate()
-    except (sd.PortAudioError, OSError) as error:
-        print(f"Réinitialisation audio ignorée : {error}")
-        return
-    try:
-        initialize()
-    except (sd.PortAudioError, OSError) as error:
-        print(f"Réinitialisation audio échouée : {error}")
+        tts.reinitialize()
+    except (tts.pygame.error, OSError, RuntimeError) as error:
+        print(f"Réinitialisation sortie audio échouée : {error}")
 
 
 def _say(text: str) -> None:

@@ -126,6 +126,26 @@ def close() -> None:
         pygame.mixer.quit()
 
 
+def reinitialize() -> None:
+    """Réinitialise la sortie audio pygame sur le périphérique actif (sans recharger Piper)."""
+    try:
+        close()
+    except pygame.error:
+        pass
+    pygame.mixer.init()
+
+
+def _play_wav(audio: BytesIO, stop_event: threading.Event | None) -> None:
+    audio.seek(0)
+    pygame.mixer.music.load(audio, "wav")
+    pygame.mixer.music.play()
+    clock = pygame.time.Clock()
+    while pygame.mixer.music.get_busy():
+        if stop_event is not None and stop_event.is_set():
+            break
+        clock.tick(20)
+
+
 def speak(text: str, stop_event: threading.Event | None = None) -> bool:
     if not text.strip():
         print("Erreur TTS : texte vide.")
@@ -150,14 +170,19 @@ def speak(text: str, stop_event: threading.Event | None = None) -> bool:
             with wave.open(audio, "rb") as wav_file:
                 if wav_file.getnframes() == 0:
                     raise TextToSpeechError("La synthèse n'a produit aucun échantillon audio.")
-            audio.seek(0)
-            pygame.mixer.music.load(audio, "wav")
-            pygame.mixer.music.play()
-            clock = pygame.time.Clock()
-            while pygame.mixer.music.get_busy():
+            try:
+                _play_wav(audio, stop_event)
+            except pygame.error as playback_error:
                 if stop_event is not None and stop_event.is_set():
-                    break
-                clock.tick(20)
+                    return True
+                print(
+                    f"Sortie audio interrompue ({playback_error}) ; "
+                    "tentative de réinitialisation..."
+                )
+                reinitialize()
+                if stop_event is not None and stop_event.is_set():
+                    return True
+                _play_wav(audio, stop_event)
             succeeded = True
         except (OSError, ValueError, KeyError, RuntimeError, wave.Error,
                 pygame.error, *INFERENCE_ERRORS) as error:
