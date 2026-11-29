@@ -519,9 +519,6 @@ class TrayApp:
 
 def run_tray() -> int:
     """Lance Jarvis en mode barre système (sans console persistante)."""
-    from jarvis import launcher
-    from jarvis import main as jarvis_main
-
     with SingleInstanceLock() as acquired:
         if not acquired:
             show_info_dialog("Jarvis est déjà en cours d'exécution dans la barre système.")
@@ -553,6 +550,9 @@ def run_tray() -> int:
             def run_worker() -> None:
                 nonlocal exit_code
                 try:
+                    from jarvis import launcher
+                    from jarvis import main as jarvis_main
+
                     launcher.ensure_ollama(stop_event=controller.stop_event)
                     if controller.stop_event.is_set():
                         exit_code = 0
@@ -560,7 +560,7 @@ def run_tray() -> int:
                     exit_code = jarvis_main.main(controller=controller)
                 except KeyboardInterrupt:
                     exit_code = 0
-                except (RuntimeError, OSError) as error:
+                except (RuntimeError, OSError, ValueError) as error:
                     if controller.stop_event.is_set():
                         exit_code = 0
                     else:

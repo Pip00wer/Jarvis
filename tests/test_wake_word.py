@@ -214,6 +214,12 @@ class WakeWordGateTests(TestCase):
         for raw in ("0", "0.5", "8.1", "abc", "nan", "inf"):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 config.parse_wake_word_gain(raw)
+        with patch.dict("os.environ", {"JARVIS_WAKE_WORD_GAIN": "2.5"}):
+            self.assertEqual(config.get_wake_word_gain(), 2.5)
+            self.assertEqual(config.WAKE_WORD_GAIN, 2.5)
+        with patch.dict("os.environ", {"JARVIS_WAKE_WORD_GAIN": "abc"}):
+            with self.assertRaises(ValueError):
+                _ = config.WAKE_WORD_GAIN
 
     def test_high_score_interrupts_release_sequence(self):
         self.assertTrue(self.gate.update(0.8, 0.8))

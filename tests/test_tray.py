@@ -307,6 +307,106 @@ class MainControllerIntegrationTests(TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(errors, ["micro absent"])
 
+    def test_main_recovers_automatically_on_transient_portaudio_error(self):
+        states = []
+        errors = []
+        controller = RuntimeController(on_state_change=states.append, on_fatal_error=errors.append)
+        client = MagicMock()
+        client.__enter__.return_value = client
+        attempts = 0
+
+        def fake_record_command(stop_event=None, pause_event=None, on_wake=None):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise main_module.sd.PortAudioError("casque basculé")
+            controller.request_stop()
+            return None
+
+        with (
+            redirect_stdout(StringIO()),
+            patch.object(main_module, "_prepare", return_value=client),
+            patch.object(main_module, "_refresh_audio_devices") as refresh,
+            patch.object(main_module.wake_word, "record_command", side_effect=fake_record_command),
+            patch.object(main_module.tts, "speak", return_value=True) as speak,
+            patch.object(main_module.tts, "close"),
+            patch.object(main_module.stt, "unload"),
+        ):
+            code = main_module.main(controller=controller)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(attempts, 2)
+        refresh.assert_called_once_with()
+        self.assertNotIn(TrayState.PAUSED, states)
+        speak.assert_called_once_with("Jarvis est prêt.", stop_event=controller.stop_event)
+
+    def test_main_pauses_on_persistent_portaudio_error_and_refreshes_on_resume(self):
+        states = []
+        errors = []
+        controller = RuntimeController(on_state_change=states.append, on_fatal_error=errors.append)
+        client = MagicMock()
+        client.__enter__.return_value = client
+        attempts = 0
+        waited = 0
+
+        def fake_record_command(stop_event=None, pause_event=None, on_wake=None):
+            nonlocal attempts
+            attempts += 1
+            if attempts in (1, 2):
+                raise main_module.sd.PortAudioError("micro débranché")
+            controller.request_stop()
+            return None
+
+        def fake_wait_while_paused(poll_interval=0.05):
+            nonlocal waited
+            waited += 1
+            self.assertTrue(controller.is_paused())
+            controller.set_paused(False)
+            return True
+
+        output = StringIO()
+        with (
+            redirect_stdout(output),
+            patch.object(main_module, "_prepare", return_value=client),
+            patch.object(main_module, "_refresh_audio_devices") as refresh,
+            patch.object(controller, "wait_while_paused", side_effect=fake_wait_while_paused),
+            patch.object(main_module.wake_word, "record_command", side_effect=fake_record_command),
+            patch.object(main_module.tts, "speak", return_value=True) as speak,
+            patch.object(main_module.tts, "close"),
+            patch.object(main_module.stt, "unload"),
+        ):
+            code = main_module.main(controller=controller)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(attempts, 3)
+        self.assertEqual(waited, 1)
+        self.assertEqual(refresh.call_count, 2)
+        self.assertIn(TrayState.PAUSED, states)
+        self.assertIn("Écoute mise en pause", output.getvalue())
+        speak.assert_called_once_with("Jarvis est prêt.", stop_event=controller.stop_event)
+
+    def test_refresh_audio_devices_terminates_then_initializes_and_guards_errors(self):
+        events = []
+        with (
+            patch.object(main_module.sd, "_terminate", side_effect=lambda: events.append("term")),
+            patch.object(main_module.sd, "_initialize", side_effect=lambda: events.append("init")),
+        ):
+            main_module._refresh_audio_devices()
+        self.assertEqual(events, ["term", "init"])
+
+        events.clear()
+        with (
+            redirect_stdout(StringIO()),
+            patch.object(
+                main_module.sd, "_terminate", side_effect=main_module.sd.PortAudioError("busy"),
+            ),
+            patch.object(main_module.sd, "_initialize", side_effect=lambda: events.append("init")),
+        ):
+            main_module._refresh_audio_devices()
+        self.assertEqual(events, [])
+
 
 class TrayWin32UnitTests(TestCase):
     def test_render_circle_bgra_has_expected_size_and_colors(self):
@@ -490,3 +590,23 @@ class TrayWin32UnitTests(TestCase):
         self.assertEqual(code, 1)
         jarvis_main.assert_not_called()
         error_dialog.assert_called_once_with("Ollama absent")
+
+    def test_run_tray_shows_error_dialog_on_config_value_error(self):
+        fake_lock = MagicMock()
+        fake_lock.__enter__.return_value = True
+        worker_done = threading.Event()
+        fake_app = Mock()
+        fake_app.notify_worker_done.side_effect = worker_done.set
+
+        with (
+            patch.object(tray, "SingleInstanceLock", return_value=fake_lock),
+            patch.object(tray, "TrayApp", return_value=fake_app),
+            patch.object(tray.win32gui, "PumpMessages", side_effect=lambda: worker_done.wait(2.0)),
+            patch.object(tray, "show_error_dialog") as error_dialog,
+            patch("jarvis.launcher.ensure_ollama"),
+            patch("jarvis.main.main", side_effect=ValueError("JARVIS_WAKE_WORD_GAIN invalide")),
+        ):
+            code = tray.run_tray()
+
+        self.assertEqual(code, 1)
+        error_dialog.assert_called_once_with("JARVIS_WAKE_WORD_GAIN invalide")

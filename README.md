@@ -65,7 +65,9 @@ droit propose trois actions :
 - **Mettre en pause / Reprendre l'écoute :** ferme réellement le flux micro
   Windows (et laisse Whisper/Qwen se décharger après 60 s d'inactivité) jusqu'à
   la reprise ; si une commande est déjà en cours, la pause prend effet à la fin
-  du tour.
+  du tour. Si le microphone est débranché ou bascule en cours de session, Jarvis
+  tente une réinitialisation audio puis bascule en pause sans quitter ; cliquer
+  sur **Reprendre l'écoute** réactualise les périphériques audio.
 - **Afficher / Masquer le journal** (ou **double-clic gauche** sur l'icône) :
   ouvre une fenêtre de journal en lecture seule conservée **uniquement en
   mémoire** (aucun fichier de log écrit sur disque). Fermer sa croix `X` masque

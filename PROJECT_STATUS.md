@@ -1618,6 +1618,46 @@ Vérifications exécutées : suite complète `unittest` avec `-W error::Resource
 et `git diff --check`. Essai en usage réel avec Jarvis complet sur le Sonos Ace
 à apprécier par l'utilisateur.
 
+## Résilience audio en mode barre système et correctifs mineurs — 29 novembre 2026
+
+Correctif ciblé sans nouvelle dépendance, orienté fiabilité en veille prolongée
+(casque USB/Bluetooth susceptible de se déconnecter ou de changer de périphérique) :
+
+- [main.py](src/jarvis/main.py) : interception de `sd.PortAudioError` dans `_run()`
+  en mode barre système (`controller` actif) ; une première erreur tente une
+  réinitialisation de l'énumération PortAudio (`_refresh_audio_devices()` via
+  `sd._terminate()` puis `sd._initialize()`) pour absorber un basculement de micro ;
+  si le micro reste indisponible, Jarvis journalise l'erreur et passe automatiquement
+  en état `PAUSED` (sans appel TTS ni arrêt fatal), puis rafraîchit PortAudio lors
+  de la reprise depuis le menu. En mode console (`controller is None`), le
+  comportement existant (code de sortie `1`) est préservé. `_prepare()` valide
+  aussi `get_wake_word_gain()` avant tout accès fichier, audio ou réseau.
+- [config.py](src/jarvis/config.py) et [tray.py](src/jarvis/tray.py) : évaluation
+  paresseuse de `WAKE_WORD_GAIN` via `get_wake_word_gain()` / `__getattr__` (pour
+  ne pas faire échouer `jarvis.launcher` à l'import) et déplacement des imports
+  `launcher`/`main` dans le bloc protégé de `run_worker()` avec capture de
+  `ValueError`, afin qu'une variable `JARVIS_WAKE_WORD_GAIN` invalide en mode
+  `pythonw.exe` affiche bien la boîte d'erreur Windows.
+- [diagnose_audio.py](src/jarvis/diagnose_audio.py) : le compteur `parole STT`
+  évalue désormais le VAD sur l'audio brut (gain `1.0`) même lorsque `--gain > 1`,
+  en cohérence avec la chaîne de production et [README.md](README.md).
+- Tests unitaires ajoutés avec mocks (aucun matériel ni fenêtre Win32 réelle) dans
+  [test_tray.py](tests/test_tray.py), [test_main.py](tests/test_main.py),
+  [test_diagnose_audio.py](tests/test_diagnose_audio.py) et
+  [test_wake_word.py](tests/test_wake_word.py).
+
+Vérifications réellement exécutées sous Windows (CPython 3.14.5) :
+- `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -v` :
+  **313 tests découverts, 291 réussis, 22 intégrations ignorées** en 6,065 s
+  (tous effets matériels/Win32 simulés, aucun `ResourceWarning`).
+- `uv run --offline --no-sync python -m compileall -q src tests` : réussi.
+- `git diff --check` : réussi.
+
+Limites restantes : validation matérielle réelle (débrancher/rebrancher le casque
+USB en mode barre système puis reprendre l'écoute) à effectuer par l'utilisateur ;
+une perte simultanée du périphérique de sortie audio (`pygame.mixer`) n'est pas
+réinitialisée automatiquement par ce lot.
+
 ## Essais matériels rapportés par l'utilisateur
 
 Le 27 octobre 2026, après la migration vers Piper, l'utilisateur confirme :

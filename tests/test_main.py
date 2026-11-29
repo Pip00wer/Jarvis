@@ -1381,6 +1381,15 @@ class StartupTests(TestCase):
         main_module.sd.check_input_settings.assert_not_called()
         main_module.tts.initialize.assert_not_called()
 
+    def test_invalid_wake_word_gain_env_fails_before_audio_or_network(self):
+        with patch.dict("os.environ", {"JARVIS_WAKE_WORD_GAIN": "invalide"}):
+            with self.assertRaisesRegex(ValueError, "JARVIS_WAKE_WORD_GAIN"):
+                main_module._prepare()
+        main_module.require_files.assert_not_called()
+        main_module.httpx.post.assert_not_called()
+        main_module.sd.check_input_settings.assert_not_called()
+        main_module.tts.initialize.assert_not_called()
+
     def test_comparison_model_uses_the_same_local_metadata_checks(self):
         main_module._check_local_model("candidate:local")
         main_module.httpx.post.assert_called_once_with(

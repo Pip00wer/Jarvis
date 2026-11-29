@@ -58,7 +58,7 @@ class AudioDiagnosticTests(TestCase):
             patch.object(diagnostic.sd, "query_devices", return_value={"name": "Test mic"}),
             patch.object(diagnostic.sd, "InputStream", return_value=stream) as capture,
             patch.object(diagnostic.wake_word, "_get_model", return_value=model),
-            patch.object(diagnostic.voice_activity, "is_speech", return_value=True),
+            patch.object(diagnostic.voice_activity, "is_speech", return_value=True) as is_speech,
             redirect_stdout(output),
         ):
             diagnostic.diagnose(3, 23, 2)
@@ -69,6 +69,8 @@ class AudioDiagnosticTests(TestCase):
         pcm = model.predict.call_args.args[0]
         self.assertEqual(pcm.dtype, np.int16)
         self.assertTrue(np.all(pcm == 32767))
+        vad_pcm = np.frombuffer(is_speech.call_args.args[0], dtype=np.int16)
+        self.assertTrue(np.all(vad_pcm == int(0.75 * 32767)))
         self.assertIn("100.00%", output.getvalue())
         self.assertIn("1 réveil(s)", output.getvalue())
         stream.__exit__.assert_called_once()
