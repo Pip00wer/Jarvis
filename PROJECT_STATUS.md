@@ -1,6 +1,6 @@
 # État du projet Jarvis
 
-Dernière mise à jour et validations Windows consignées : **28 novembre 2026**.
+Dernière mise à jour documentaire : **29 novembre 2026** (dernières validations Windows consignées : **28 novembre 2026**).
 
 
 ## Configuration des agents de code — 23 novembre 2026
@@ -1472,7 +1472,9 @@ Le détail individuel des scénarios vocaux et les conditions d'essai ne sont pa
 précisés.
 
 Limites restantes : `ollama serve` lancé automatiquement reste actif après
-fermeture de Jarvis (partageable par d'autres outils locaux). Aucun commit ni push.
+fermeture de Jarvis (partageable par d'autres outils locaux).
+Fusionné dans `main` via la PR #20 (`feat-ldav-add-jarvis-executable-file`,
+commit `42a3374`).
 
 ## Essais matériels rapportés par l'utilisateur
 

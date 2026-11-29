@@ -1,7 +1,7 @@
 [project]
 name = "jarvis"
 version = "0.1.0"
-description = "Add your description here"
+description = "Assistant vocal local Python pour Windows (OpenWakeWord, Whisper, Ollama, Piper)"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [

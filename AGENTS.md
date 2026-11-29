@@ -9,7 +9,7 @@ Avant toute modification :
 3. Vérifier l'état Git, la branche active et les changements déjà présents. Les préserver.
 4. Lire le code concerné et vérifier que la documentation correspond encore à l'implémentation.
 
-Le dépôt est un assistant vocal Python destiné à Windows. Le statut détaillé est historique et peut contenir des entrées datées : confronter toute affirmation utile au code et aux changements récents. Au 28 novembre 2026, le dernier changement applicatif fusionné sur `main` est la PR #19 (durcissement du déchargement de Whisper après 60 s d'inactivité introduit en PR #15), et les PR #16 à #18 portent sur la documentation et la configuration d'agents. L'en-tête de `PROJECT_STATUS.md` peut être plus ancien que ses dernières sections.
+Le dépôt est un assistant vocal Python destiné à Windows. Le statut détaillé est historique et peut contenir des entrées datées : confronter toute affirmation utile au code et aux changements récents. Au 29 novembre 2026, le dernier changement applicatif fusionné sur `main` est la PR #20 (lanceur pratique Windows `launch_jarvis.cmd` + `jarvis.launcher`, démarrage auto d'Ollama et raccourci Menu Démarrer opt-in), qui suit la PR #19 (durcissement du déchargement de Whisper après 60 s d'inactivité introduit en PR #15) ; les PR #16 à #18 portent sur la documentation et la configuration d'agents. L'en-tête de `PROJECT_STATUS.md` peut être plus ancien que ses dernières sections.
 
 ## Règles de travail
 
