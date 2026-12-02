@@ -1954,6 +1954,23 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    le regroupement des outils.
 9. **Améliorations ultérieures** : consigner les essais matériels et mesurer
    la latence complète avant d'ajuster les seuils ou d'étendre les outils.
+10. **Chantier d'optimisation globale planifié (réactivité et empreinte ressources, non implémenté)** :
+   feuille de route en 4 lots incrémentaux visant une latence perçue `< 1 s` sur les
+   commandes courantes et une VRAM `<= 3–4 Go` (0 Go pour l'audio) :
+   - **Lot 1 — Capture audio adaptative** ([wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [voice_activity.py](src/jarvis/voice/voice_activity.py)) :
+     réduire les temps morts (`COMMAND_PAUSE_SECONDS` et `SILENCE_DURATION` adaptatifs)
+     sans couper les commandes enchaînées ni les pauses courtes.
+   - **Lot 2 — Extension du fast-path 0 token** ([fast_path.py](src/jarvis/fast_path.py), [main.py](src/jarvis/main.py)) :
+     prendre en charge les commandes paramétrées courantes (minuteurs avec nombres en
+     lettres/libellés, volume par application, notes rapides explicites, ouverture
+     d'application en conservant la confirmation vocale obligatoire).
+   - **Lot 3 — Migration STT vers NVIDIA Parakeet TDT 0.6B v3 (ONNX `int8` CPU)** ([speech_to_text.py](src/jarvis/voice/speech_to_text.py), [prepare_models.py](src/jarvis/prepare_models.py), [config.py](src/jarvis/config.py)) :
+     remplacer `faster-whisper` `small` par un runtime ONNX léger compatible Python 3.14,
+     en conservant le mode 100 % hors ligne, le déchargement après 60 s d'inactivité et en
+     validant au micro les réponses courtes (*oui/non*) et noms d'apps anglais.
+   - **Lot 4 — Allègement LLM et streaming TTS** ([benchmark_models.py](src/jarvis/benchmark_models.py), [main.py](src/jarvis/main.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py)) :
+     comparer des modèles locaux 3B–4B face à `qwen3:8b` sur RTX 3080 (cible ~3 Go VRAM)
+     et diffuser les réponses conversationnelles phrase par phrase vers Piper.
 
 Pas de réécriture, interface graphique ni mémoire persistante automatique à ce
 jour. Les actions Windows exposées restent celles décrites ci-dessus.
