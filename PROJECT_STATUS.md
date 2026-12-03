@@ -1971,6 +1971,22 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    - **Lot 4 — Allègement LLM et streaming TTS** ([benchmark_models.py](src/jarvis/benchmark_models.py), [main.py](src/jarvis/main.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py)) :
      comparer des modèles locaux 3B–4B face à `qwen3:8b` sur RTX 3080 (cible ~3 Go VRAM)
      et diffuser les réponses conversationnelles phrase par phrase vers Piper.
+11. **Interface graphique et monitoring via API locale (piste d'évolution, non implémenté)** :
+   dans une optique d'apprentissage d'un déploiement LLM de bout en bout, ajouter une couche
+   d'observabilité et une GUI découplée du pipeline vocal :
+   - **Architecture à 3 couches :** le cœur Jarvis ([main.py](src/jarvis/main.py),
+     [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py),
+     [fast_path.py](src/jarvis/fast_path.py)) émet des événements/métriques bruts en mémoire en O(1)
+     sans bloquer l'audio ; une **API locale (`127.0.0.1`)** agrège les métriques, conserve un historique
+     glissant en mémoire et expose les commandes de contrôle ; la **GUI** reste purement cliente de cette API.
+   - **Indicateurs de monitoring visés :**
+     - *Tokens & contexte :* `prompt_eval_count`, `eval_count`, tokens économisés via `fast_path.py` (0 token),
+       taux d'occupation de la fenêtre 8 192 tokens et occurrences de purge d'historique (`_trim_history`).
+     - *Latence décomposée :* temps de réponse par étape (`STT` → `Fast-path` / `LLM` à froid vs à chaud → `Outil` → `TTS`).
+     - *Consommation & cycle de vie :* état `TrayState` ([runtime.py](src/jarvis/runtime.py)), statut chargé/déchargé
+       de Whisper (60 s) et d'Ollama via `/api/ps` (`size_vram`), RAM/CPU du processus Jarvis.
+   - **Garde-fous :** exposition strictement limitée à `127.0.0.1`, conservation des données en mémoire
+     par défaut (confidentialité des transcriptions/notes) et collecte testable unitairement avec mocks.
 
 Pas de réécriture, interface graphique ni mémoire persistante automatique à ce
 jour. Les actions Windows exposées restent celles décrites ci-dessus.
