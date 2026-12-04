@@ -1954,45 +1954,50 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    le regroupement des outils.
 9. **Améliorations ultérieures** : consigner les essais matériels et mesurer
    la latence complète avant d'ajuster les seuils ou d'étendre les outils.
-10. **Chantier d'optimisation globale planifié (réactivité et empreinte ressources, non implémenté)** :
-   feuille de route en 4 lots incrémentaux visant une latence perçue `< 1 s` sur les
-   commandes courantes et une VRAM `<= 3–4 Go` (0 Go pour l'audio) :
-   - **Lot 1 — Capture audio adaptative** ([wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [voice_activity.py](src/jarvis/voice/voice_activity.py)) :
-     réduire les temps morts (`COMMAND_PAUSE_SECONDS` et `SILENCE_DURATION` adaptatifs)
-     sans couper les commandes enchaînées ni les pauses courtes.
-   - **Lot 2 — Extension du fast-path 0 token (implémenté le 4 décembre 2026, à valider sous Windows)** ([fast_path.py](src/jarvis/fast_path.py), [main.py](src/jarvis/main.py), [test_fast_path.py](tests/test_fast_path.py)) :
-     prise en charge des minuteurs avec nombres en lettres, libellés et annulation ciblée,
+10. **Feuille de route séquencée (réactivité, empreinte ressources et observabilité)** :
+   cible globale sur les commandes courantes : latence perçue `< 1 s`, VRAM `<= 3–4 Go`
+   (0 Go pour l'audio) et séquençage incrémental (mesurer avant de migrer) :
+   - **Phase 0 — Validation Windows du Lot 2 (implémenté le 4 décembre 2026 sur `perf/fast-path-lot2`, non validé sous Windows)** ([fast_path.py](src/jarvis/fast_path.py), [main.py](src/jarvis/main.py), [test_fast_path.py](tests/test_fast_path.py)) :
+     prise en charge 0 token des minuteurs avec nombres en lettres, libellés et annulation ciblée,
      du volume par application (`control_app_volume`), des notes rapides explicites
      (`manage_notes` `add` avec préservation de la casse/ponctuation) et de l'ouverture
      d'application (`open_application` avec confirmation vocale obligatoire et suivi
      d'ambiguïté dans `main.py`).
      *Vérifications exécutées sur macOS (Python 3.12) :* `py_compile` sur les 3 fichiers
      modifiés et `FastPathMatchTests` (**6/6 réussis** avec stubs de `jarvis.main` et
-     `win32com.client` en mémoire). La suite complète `unittest` sous Windows (Python 3.14)
-     et les essais au microphone restent à exécuter.
-   - **Lot 3 — Migration STT vers NVIDIA Parakeet TDT 0.6B v3 (ONNX `int8` CPU)** ([speech_to_text.py](src/jarvis/voice/speech_to_text.py), [prepare_models.py](src/jarvis/prepare_models.py), [config.py](src/jarvis/config.py)) :
-     remplacer `faster-whisper` `small` par un runtime ONNX léger compatible Python 3.14,
-     en conservant le mode 100 % hors ligne, le déchargement après 60 s d'inactivité et en
-     validant au micro les réponses courtes (*oui/non*) et noms d'apps anglais.
-   - **Lot 4 — Allègement LLM et streaming TTS** ([benchmark_models.py](src/jarvis/benchmark_models.py), [main.py](src/jarvis/main.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py)) :
-     comparer des modèles locaux 3B–4B face à `qwen3:8b` sur RTX 3080 (cible ~3 Go VRAM)
-     et diffuser les réponses conversationnelles phrase par phrase vers Piper.
-11. **Interface graphique et monitoring via API locale (piste d'évolution, non implémenté)** :
-   dans une optique d'apprentissage d'un déploiement LLM de bout en bout, ajouter une couche
-   d'observabilité et une GUI découplée du pipeline vocal :
-   - **Architecture à 3 couches :** le cœur Jarvis ([main.py](src/jarvis/main.py),
-     [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py),
-     [fast_path.py](src/jarvis/fast_path.py)) émet des événements/métriques bruts en mémoire en O(1)
-     sans bloquer l'audio ; une **API locale (`127.0.0.1`)** agrège les métriques, conserve un historique
-     glissant en mémoire et expose les commandes de contrôle ; la **GUI** reste purement cliente de cette API.
-   - **Indicateurs de monitoring visés :**
-     - *Tokens & contexte :* `prompt_eval_count`, `eval_count`, tokens économisés via `fast_path.py` (0 token),
-       taux d'occupation de la fenêtre 8 192 tokens et occurrences de purge d'historique (`_trim_history`).
-     - *Latence décomposée :* temps de réponse par étape (`STT` → `Fast-path` / `LLM` à froid vs à chaud → `Outil` → `TTS`).
-     - *Consommation & cycle de vie :* état `TrayState` ([runtime.py](src/jarvis/runtime.py)), statut chargé/déchargé
-       de Whisper (60 s) et d'Ollama via `/api/ps` (`size_vram`), RAM/CPU du processus Jarvis.
-   - **Garde-fous :** exposition strictement limitée à `127.0.0.1`, conservation des données en mémoire
-     par défaut (confidentialité des transcriptions/notes) et collecte testable unitairement avec mocks.
+     `win32com.client` en mémoire).
+     *Reste à faire avant la suite :* exécuter la suite complète `unittest` sous Windows (Python 3.14)
+     et valider au microphone (fast-path à froid, confirmation `open_application`, volume par app,
+     sonnerie de minuteur en veille/pause).
+   - **Phase 1 — Instrumentation légère des latences en mémoire (socle du point 11, non implémenté)** ([main.py](src/jarvis/main.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py), [fast_path.py](src/jarvis/fast_path.py), [tray.py](src/jarvis/tray.py)) :
+     avant de modifier le STT ou le LLM, collecter en mémoire et en O(1) sans bloquer l'audio
+     les métriques brutes par tour (`capture_ms`, `stt_ms`, route `fast_path` vs `llm`,
+     `llm_ms`, `tool_ms`, `tts_ms`, `prompt_eval_count`, `eval_count`, occurrences `_trim_history`)
+     et les journaliser en mémoire pour obtenir une baseline chiffrée réelle sous Windows.
+   - **Phase 2 — Lot 1 : Capture audio adaptative (non implémenté)** ([wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [voice_activity.py](src/jarvis/voice/voice_activity.py)) :
+     réduire les temps morts (`COMMAND_PAUSE_SECONDS` et `SILENCE_DURATION` adaptatifs)
+     sans couper les commandes enchaînées ni les pauses courtes, guidé par les mesures de Phase 1.
+   - **Phase 3 — Streaming TTS puis migration STT (non implémenté)** :
+     - **3a — Streaming TTS vers Piper (extrait du Lot 4)** ([main.py](src/jarvis/main.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py)) :
+       diffuser les réponses conversationnelles phrase par phrase vers Piper, indépendamment du modèle LLM.
+     - **3b — Lot 3 : Migration STT vers NVIDIA Parakeet TDT 0.6B v3 (ONNX `int8` CPU)** ([speech_to_text.py](src/jarvis/voice/speech_to_text.py), [prepare_models.py](src/jarvis/prepare_models.py), [config.py](src/jarvis/config.py)) :
+       remplacer `faster-whisper` `small` par un runtime ONNX léger compatible Python 3.14,
+       en conservant le mode 100 % hors ligne, le déchargement après 60 s d'inactivité et en
+       validant comparativement au micro les réponses courtes (*oui/non*) et noms d'apps anglais.
+   - **Phase 4 — Lot 4 (suite) : Allègement LLM (non implémenté)** ([benchmark_models.py](src/jarvis/benchmark_models.py), [main.py](src/jarvis/main.py)) :
+     comparer des modèles locaux 3B–4B face à `qwen3:8b` sur RTX 3080 (cible ~3 Go VRAM, latence et
+     fiabilité du tool-calling) avant toute bascule du modèle par défaut.
+   - **Phase 5 — API locale `127.0.0.1` et GUI compagnon découplée (non implémenté)** ([runtime.py](src/jarvis/runtime.py), [tray.py](src/jarvis/tray.py)) :
+     une fois le pipeline vocal stabilisé, exposer une **API locale (`127.0.0.1`)** sur les métriques
+     posées en Phase 1 (historique glissant en mémoire, statut chargé/déchargé de Whisper et d'Ollama
+     via `/api/ps` / `size_vram`, RAM/CPU, tokens économisés via `fast_path.py`, commandes de contrôle)
+     et brancher une **GUI** purement cliente de cette API.
+     *Garde-fous :* exposition strictement limitée à `127.0.0.1`, données conservées en mémoire par défaut
+     (confidentialité des transcriptions/notes) et collecte testable unitairement avec mocks.
+   - **Phase 6 — Ouverture long terme (pistes non implémentées)** :
+     recherche sémantique locale sur les notes/tâches SQLite (index/embeddings locaux chiffrés) et
+     nouveaux outils Windows ciblés (presse-papiers, fenêtres ou passerelle MCP locale), en conservant
+     la liste blanche stricte et les confirmations vocales sur les actions sensibles.
 
 Pas de réécriture, interface graphique ni mémoire persistante automatique à ce
 jour. Les actions Windows exposées restent celles décrites ci-dessus.
