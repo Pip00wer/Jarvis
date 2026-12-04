@@ -1,6 +1,6 @@
 # État du projet Jarvis
 
-Dernière mise à jour : **29 novembre 2026** (validations automatiques et retour matériel Windows consignés : **29 novembre 2026**).
+Dernière mise à jour : **4 décembre 2026** (validations automatiques et retour matériel Windows consignés : **29 novembre 2026**).
 
 
 ## Configuration des agents de code — 23 novembre 2026
@@ -1960,10 +1960,16 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
    - **Lot 1 — Capture audio adaptative** ([wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [voice_activity.py](src/jarvis/voice/voice_activity.py)) :
      réduire les temps morts (`COMMAND_PAUSE_SECONDS` et `SILENCE_DURATION` adaptatifs)
      sans couper les commandes enchaînées ni les pauses courtes.
-   - **Lot 2 — Extension du fast-path 0 token** ([fast_path.py](src/jarvis/fast_path.py), [main.py](src/jarvis/main.py)) :
-     prendre en charge les commandes paramétrées courantes (minuteurs avec nombres en
-     lettres/libellés, volume par application, notes rapides explicites, ouverture
-     d'application en conservant la confirmation vocale obligatoire).
+   - **Lot 2 — Extension du fast-path 0 token (implémenté le 4 décembre 2026, à valider sous Windows)** ([fast_path.py](src/jarvis/fast_path.py), [main.py](src/jarvis/main.py), [test_fast_path.py](tests/test_fast_path.py)) :
+     prise en charge des minuteurs avec nombres en lettres, libellés et annulation ciblée,
+     du volume par application (`control_app_volume`), des notes rapides explicites
+     (`manage_notes` `add` avec préservation de la casse/ponctuation) et de l'ouverture
+     d'application (`open_application` avec confirmation vocale obligatoire et suivi
+     d'ambiguïté dans `main.py`).
+     *Vérifications exécutées sur macOS (Python 3.12) :* `py_compile` sur les 3 fichiers
+     modifiés et `FastPathMatchTests` (**6/6 réussis** avec stubs de `jarvis.main` et
+     `win32com.client` en mémoire). La suite complète `unittest` sous Windows (Python 3.14)
+     et les essais au microphone restent à exécuter.
    - **Lot 3 — Migration STT vers NVIDIA Parakeet TDT 0.6B v3 (ONNX `int8` CPU)** ([speech_to_text.py](src/jarvis/voice/speech_to_text.py), [prepare_models.py](src/jarvis/prepare_models.py), [config.py](src/jarvis/config.py)) :
      remplacer `faster-whisper` `small` par un runtime ONNX léger compatible Python 3.14,
      en conservant le mode 100 % hors ligne, le déchargement après 60 s d'inactivité et en
