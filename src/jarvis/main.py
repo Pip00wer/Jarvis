@@ -563,7 +563,11 @@ def _say(text: str) -> None:
 
 def _strip_wake_word(transcript: str) -> str:
     return re.sub(
-        r"^\s*(?:salut[\s,;:!?.…-]+)?(?:jarvis(?:se)?|jervis|jarvie)\b[\s,;:!?.…-]*",
+        r"^(?:\s*(?:"
+        r"(?:salut[\s,;:!?.…-]+)?(?:jarvis(?:se)?|jervis|jarvie|gervis)\b[\s,;:!?.…-]*"
+        r"|(?:salut[\s,;:!?.…-]+)?j['’]ai\s+revis\b[\s,;:!?.…-]*"
+        r"|(?:salut[\s,;:!?.…-]+)?gervais\b(?:\s*[,;:!?.…-]+\s*|\s*$)"
+        r"))+",
         "", transcript, count=1, flags=re.IGNORECASE,
     ).strip()
 

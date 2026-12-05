@@ -1,6 +1,6 @@
 # État du projet Jarvis
 
-Dernière mise à jour : **4 décembre 2026** (validations automatiques et retour matériel Windows consignés : **29 novembre 2026**).
+Dernière mise à jour : **5 décembre 2026** (validations automatiques Windows consignées : **5 décembre 2026** ; retour matériel Windows consigné : **29 novembre 2026**).
 
 
 ## Configuration des agents de code — 23 novembre 2026
@@ -1957,18 +1957,33 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
 10. **Feuille de route séquencée (réactivité, empreinte ressources et observabilité)** :
    cible globale sur les commandes courantes : latence perçue `< 1 s`, VRAM `<= 3–4 Go`
    (0 Go pour l'audio) et séquençage incrémental (mesurer avant de migrer) :
-   - **Phase 0 — Validation Windows du Lot 2 (implémenté le 4 décembre 2026 sur `perf/fast-path-lot2`, non validé sous Windows)** ([fast_path.py](src/jarvis/fast_path.py), [main.py](src/jarvis/main.py), [test_fast_path.py](tests/test_fast_path.py)) :
+   - **Phase 0 — Validation Windows du Lot 2 (implémenté le 4 décembre 2026 sur `perf/fast-path-lot2`, suite automatique et premiers essais micro validés sous Windows le 5 décembre 2026)** ([fast_path.py](src/jarvis/fast_path.py), [main.py](src/jarvis/main.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [test_fast_path.py](tests/test_fast_path.py), [test_main.py](tests/test_main.py), [test_speech_to_text.py](tests/test_speech_to_text.py)) :
      prise en charge 0 token des minuteurs avec nombres en lettres, libellés et annulation ciblée,
      du volume par application (`control_app_volume`), des notes rapides explicites
      (`manage_notes` `add` avec préservation de la casse/ponctuation) et de l'ouverture
      d'application (`open_application` avec confirmation vocale obligatoire et suivi
      d'ambiguïté dans `main.py`).
-     *Vérifications exécutées sur macOS (Python 3.12) :* `py_compile` sur les 3 fichiers
-     modifiés et `FastPathMatchTests` (**6/6 réussis** avec stubs de `jarvis.main` et
-     `win32com.client` en mémoire).
-     *Reste à faire avant la suite :* exécuter la suite complète `unittest` sous Windows (Python 3.14)
-     et valider au microphone (fast-path à froid, confirmation `open_application`, volume par app,
-     sonnerie de minuteur en veille/pause).
+     *Ajustements suite à la validation Windows et aux essais micro :*
+     - Neutralisation de `fast_path.match_fast_path` dans les `setUp` de `MainWakeWordTests`,
+       `NotesOrchestrationTests` et `MainTimerTests` de [test_main.py](tests/test_main.py)
+       (comme dans `test_local_models.py` et `test_media.py`), 12 tests d'orchestration LLM
+       ayant échoué initialement parce que leurs phrases d'entrée étaient interceptées par le Lot 2.
+     - Guidage `initial_prompt="Salut Jarvis."` dans [speech_to_text.py](src/jarvis/voice/speech_to_text.py)
+       et extension de `_strip_wake_word` dans [main.py](src/jarvis/main.py) (répétitions consécutives
+       du mot d'activation et variantes phonétiques Whisper comme `j'ai revis` / `gervis` / `gervais`).
+     - Extension de [fast_path.py](src/jarvis/fast_path.py) pour la virgule après `"prends une note,"`,
+       `"ouvres"` et l'homophone `"vin"` (`20`) sur les variations de volume par application.
+     *Vérifications exécutées sous Windows (CPython 3.14.5, le 5 décembre 2026) :*
+     - `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+       **348 tests découverts, 325 réussis, 23 intégrations ignorées** en 4,376 s (aucun `ResourceWarning`).
+     - `uv run --offline --no-sync python -m compileall -q src tests` et `git diff --check` : réussis.
+     - *Essai réel au microphone rapporté par l'utilisateur le 5 décembre 2026 (`--console`) :*
+       fast-path `open_application` confirmé (*oui* et *non* sans wake word), `manage_timer` (création
+       avec libellé, annulation ciblée, expiration en veille) et garde-fous délégués à Qwen3 ;
+       les variantes d'homophones/répétitions observées dans ce log ont été corrigées ensuite
+       (re-vérification unitaire OK, nouvel essai micro optionnel avant ou après fusion).
+     *Reste à faire éventuellement :* essai au micro du son de minuteur en pause barre système
+     et passage à la **Phase 1** (instrumentation légère des latences).
    - **Phase 1 — Instrumentation légère des latences en mémoire (socle du point 11, non implémenté)** ([main.py](src/jarvis/main.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py), [fast_path.py](src/jarvis/fast_path.py), [tray.py](src/jarvis/tray.py)) :
      avant de modifier le STT ou le LLM, collecter en mémoire et en O(1) sans bloquer l'audio
      les métriques brutes par tour (`capture_ms`, `stt_ms`, route `fast_path` vs `llm`,

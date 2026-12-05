@@ -140,7 +140,7 @@ _APP_VOLUME_SCALE_DOUBLE_RE = re.compile(
 )
 _APP_VOLUME_CHANGE_EXPLICIT_RE = re.compile(
     r"^(baisse|diminue|monte|augmente)\s+le\s+(?:son|volume)\s+(?:de|d|pour)\s+(.+?)\s+de\s+"
-    r"(\d{1,3})\s*(?:%|points?|pour\s*cent|pourcent)?$"
+    r"(\d{1,3}|vin)\s*(?:%|points?|pour\s*cent|pourcent)?$"
 )
 _APP_VOLUME_CHANGE_DEFAULT_RE = re.compile(
     r"^(baisse|diminue|monte|augmente)\s+le\s+(?:son|volume)\s+(?:de|d|pour)\s+(.+)$"
@@ -148,12 +148,12 @@ _APP_VOLUME_CHANGE_DEFAULT_RE = re.compile(
 
 _RAW_NOTE_PREFIX_RE = re.compile(
     r"^(?:(?:prends?\s+(?:une\s+|en\s+)?note|ajoute\s+une\s+note|[eé]cris\s+une\s+note)"
-    r"(?:\s*:\s*|\s+(?!:))|note\s*:\s*)(.+)$",
+    r"(?:\s*[:,]\s*|\s+(?![:,]))|note\s*[:,]\s*)(.+)$",
     re.IGNORECASE | re.DOTALL,
 )
-_OPEN_APP_RE = re.compile(r"^(?:ouvre|lance|demarre)\s+(.+)$")
+_OPEN_APP_RE = re.compile(r"^(?:ouvres?|lance|demarre)\s+(.+)$")
 _RAW_OPEN_APP_RE = re.compile(
-    r"^(?:ouvre|lance|d[eé]marre)\s+(.+?)[.!?\s…]*$",
+    r"^(?:ouvres?|lance|d[eé]marre)\s+(.+?)[.!?\s…]*$",
     re.IGNORECASE,
 )
 
@@ -371,14 +371,15 @@ def _match_app_volume(normalized: str) -> tuple[str, dict[str, object]] | None:
     if match := _APP_VOLUME_SCALE_DOUBLE_RE.fullmatch(normalized):
         return _build(match.group(1).strip(), "scale", 2)
     if match := _APP_VOLUME_CHANGE_EXPLICIT_RE.fullmatch(normalized):
-        value = int(match.group(3))
+        raw_value = match.group(3)
+        value = 20 if raw_value == "vin" else int(raw_value)
         if 1 <= value <= 100:
             delta = -value if match.group(1) in {"baisse", "diminue"} else value
             return _build(match.group(2).strip(), "change", delta)
         return None
     if match := _APP_VOLUME_CHANGE_DEFAULT_RE.fullmatch(normalized):
         app_norm = match.group(2).strip()
-        if re.search(r"\s+de\s+\d+", app_norm):
+        if re.search(r"\s+de\s+(?:\d+|vin)\b", app_norm):
             return None
         delta = -10 if match.group(1) in {"baisse", "diminue"} else 10
         return _build(app_norm, "change", delta)

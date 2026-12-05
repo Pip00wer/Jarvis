@@ -241,7 +241,8 @@ def audio_transcription(audio: NDArray[np.float32]) -> str:
         segments = _get_model().transcribe(
             audio,
             beam_size=5,
-            language="fr"
+            language="fr",
+            initial_prompt="Salut Jarvis.",
         )[0]
 
         text = ""

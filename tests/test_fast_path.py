@@ -111,6 +111,7 @@ class FastPathMatchTests(TestCase):
             ("Coupe le son de Discord.", "control_app_volume", {"app_name": "discord", "action": "mute"}),
             ("Rétablis le son de Spotify.", "control_app_volume", {"app_name": "spotify", "action": "unmute"}),
             ("Quel est le volume de Chrome ?", "control_app_volume", {"app_name": "chrome", "action": "get"}),
+            ("Baisse le son de Chrome de vin.", "control_app_volume", {"app_name": "chrome", "action": "change", "value": -20}),
         )
         for text, expected_tool, expected_args in cases:
             with self.subTest(text=text):
@@ -130,7 +131,13 @@ class FastPathMatchTests(TestCase):
                 {"action": "add", "content": "Appeler Paul demain à 14h."},
             ),
             ("Note : code 1234", "manage_notes", {"action": "add", "content": "code 1234"}),
+            (
+                "Prends une note, acheter du café et du pain.",
+                "manage_notes",
+                {"action": "add", "content": "acheter du café et du pain."},
+            ),
             ("Ouvre Steam.", "open_application", {"app_name": "Steam"}),
+            ("Ouvres Chrome.", "open_application", {"app_name": "Chrome"}),
             ("Lance Visual Studio Code, s'il te plaît.", "open_application", {"app_name": "Visual Studio Code"}),
             ("Démarre Bloc-notes !", "open_application", {"app_name": "Bloc-notes"}),
         )
