@@ -2,6 +2,7 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 import threading
+import time
 
 import numpy as np
 from numpy.typing import NDArray
@@ -77,6 +78,17 @@ class WakeWordError(RuntimeError):
 
 _wake_word_gate = WakeWordGate()
 _model = None
+_last_capture_ms: float | None = None
+_capture_lock = threading.Lock()
+
+
+def consume_last_capture_ms() -> float | None:
+    """Retourne la durée de capture post-réveil (ms) du dernier tour et la réinitialise."""
+    global _last_capture_ms
+    with _capture_lock:
+        value = _last_capture_ms
+        _last_capture_ms = None
+        return value
 
 
 def to_pcm16(audio: NDArray[np.float32], gain: float) -> NDArray[np.int16]:
@@ -138,6 +150,7 @@ def record_command(
     model_frames = []
     frames = []
     detected = False
+    wake_at: float | None = None
     after_wake = silence_frames = 0
     print('\n🎙️ En attente de "Jarvis" ou "Salut Jarvis" suivi de votre demande...')
     with sd.InputStream(
@@ -174,6 +187,7 @@ def record_command(
                 except (ValueError, RuntimeError, KeyError) as error:
                     raise WakeWordError(f"Erreur de détection : {error}") from error
                 if detected:
+                    wake_at = time.perf_counter()
                     frames.extend(pre_buffer)
                     stt.preload()
                     tts.play_wake_sound()
@@ -193,6 +207,10 @@ def record_command(
                 break
             if after_wake >= grace_frames and silence_frames >= stt.SILENCE_FRAMES:
                 break
+    if wake_at is not None:
+        duration_ms = round(max(0.0, (time.perf_counter() - wake_at) * 1000.0), 1)
+        with _capture_lock:
+            _last_capture_ms = duration_ms
     return np.concatenate(frames).reshape(-1).astype(np.float32) / 32768.0
 
 

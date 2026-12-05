@@ -270,3 +270,10 @@ class WakeWordGateTests(TestCase):
             self.assertRaises(wake_word.WakeWordError),
         ):
             wake_word.wait_for_wake_word()
+
+    def test_consume_last_capture_ms_tracks_and_resets(self):
+        wake_word.consume_last_capture_ms()
+        with wake_word._capture_lock:
+            wake_word._last_capture_ms = 1234.5
+        self.assertEqual(wake_word.consume_last_capture_ms(), 1234.5)
+        self.assertIsNone(wake_word.consume_last_capture_ms())

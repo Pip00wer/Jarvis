@@ -1616,3 +1616,37 @@ class MainTimerTests(TestCase):
         spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
         self.assertTrue(any("Lequel voulez-vous annuler ?" in text for text in spoken))
         self.assertIn("Minuteur thé vert annulé.", spoken)
+
+    def test_metrics_recorded_for_fast_path_and_llm_turns(self):
+        main_module.metrics.turn_metrics.clear()
+        main_module.stt.audio_transcription.side_effect = [
+            "Quelle heure est-il ?",
+            "Explique-moi le ciel bleu",
+            "exit",
+        ]
+        self.client.chat.return_value = SimpleNamespace(
+            message=SimpleNamespace(content="Par diffusion de Rayleigh.", tool_calls=[]),
+            prompt_eval_count=2240,
+            eval_count=18,
+        )
+        with (
+            patch.object(main_module.wake_word, "record_command", return_value="audio"),
+            patch.object(main_module.fast_path, "match_fast_path", side_effect=[
+                ("get_current_time", {}),
+                None,
+            ]),
+            patch.object(main_module.time, "get_current_time", return_value="14 heures 30"),
+            patch.object(main_module.wake_word, "consume_last_capture_ms", side_effect=[1400.0, 2100.0, 900.0]),
+        ):
+            self.assertEqual(main_module.main(), 0)
+
+        entries = main_module.metrics.turn_metrics.recent()
+        self.assertEqual([entry.route for entry in entries], ["fast_path", "llm", "exit"])
+        self.assertEqual(entries[0].capture_ms, 1400.0)
+        self.assertEqual(entries[0].llm_ms, 0.0)
+        self.assertEqual(entries[0].prompt_eval_count, 0)
+        self.assertEqual(entries[0].eval_count, 0)
+        self.assertEqual(entries[1].capture_ms, 2100.0)
+        self.assertEqual(entries[1].prompt_eval_count, 2240)
+        self.assertEqual(entries[1].eval_count, 18)
+        self.assertEqual(entries[2].route, "exit")

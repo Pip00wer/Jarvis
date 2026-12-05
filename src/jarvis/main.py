@@ -12,7 +12,7 @@ from jarvis.config import (
     SYSTEM_TOOLS_TOKEN_BUDGET,
     WHISPER_FILES, WHISPER_MODEL, get_wake_word_gain, require_files,
 )
-from jarvis import fast_path
+from jarvis import fast_path, metrics
 from jarvis.runtime import RuntimeController, TrayState
 from jarvis.tools import application, media, notes, shutdown, time, timers
 from jarvis.voice import INFERENCE_ERRORS
@@ -242,7 +242,55 @@ def _action_reply(function_name: str, arguments: dict, result: str) -> str:
     return result
 
 
-def _present_consultation(client: ollama.Client, request: str, results: list[str]) -> str:
+def _extract_token_counts(response: object) -> tuple[int, int]:
+    prompt_tokens = getattr(response, "prompt_eval_count", None)
+    eval_tokens = getattr(response, "eval_count", None)
+    return (
+        prompt_tokens if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool) else 0,
+        eval_tokens if isinstance(eval_tokens, int) and not isinstance(eval_tokens, bool) else 0,
+    )
+
+
+def _record_turn(
+    *,
+    route: str,
+    awaiting_reply: bool,
+    capture_ms: float,
+    stt_ms: float,
+    llm_ms: float,
+    tool_ms: float,
+    tts_ms: float,
+    turn_started_at: float,
+    prompt_eval_count: int = 0,
+    eval_count: int = 0,
+    trim_count: int = 0,
+    tool_rounds: int = 0,
+) -> None:
+    entry = metrics.TurnMetrics(
+        timestamp=metrics.now_epoch(),
+        route=route,
+        awaiting_reply=awaiting_reply,
+        capture_ms=round(capture_ms, 1),
+        stt_ms=round(stt_ms, 1),
+        llm_ms=round(llm_ms, 1),
+        tool_ms=round(tool_ms, 1),
+        tts_ms=round(tts_ms, 1),
+        total_ms=metrics.elapsed_ms(turn_started_at),
+        prompt_eval_count=prompt_eval_count,
+        eval_count=eval_count,
+        trim_count=trim_count,
+        tool_rounds=tool_rounds,
+    )
+    metrics.turn_metrics.record(entry)
+    print(metrics.format_turn_metrics(entry))
+
+
+def _present_consultation(
+    client: ollama.Client,
+    request: str,
+    results: list[str],
+    stats: dict[str, int | float] | None = None,
+) -> str:
     original = " ".join(results)
     date_scoped = any(result.startswith("Tâches du ") for result in results)
     dates = sorted(set(re.findall(
@@ -288,7 +336,10 @@ def _present_consultation(client: ollama.Client, request: str, results: list[str
                 ),
             },
         ]
-        _trim_history(messages, 1)
+        removed = _trim_history(messages, 1)
+        if stats is not None:
+            stats["trim_count"] = int(stats.get("trim_count", 0)) + removed
+        llm_start = metrics.perf_counter()
         response = client.chat(
             model=OLLAMA_MODEL,
             keep_alive=OLLAMA_KEEP_ALIVE_SECONDS,
@@ -299,6 +350,11 @@ def _present_consultation(client: ollama.Client, request: str, results: list[str
                 "num_predict": MAX_RESPONSE_TOKENS, "temperature": 0, "seed": 42,
             },
         )
+        if stats is not None:
+            stats["llm_ms"] = float(stats.get("llm_ms", 0.0)) + metrics.elapsed_ms(llm_start)
+            p_tokens, e_tokens = _extract_token_counts(response)
+            stats["prompt_eval_count"] = int(stats.get("prompt_eval_count", 0)) + p_tokens
+            stats["eval_count"] = int(stats.get("eval_count", 0)) + e_tokens
     except (ContextBudgetError, ollama.RequestError, ollama.ResponseError,
             ConnectionError, httpx.TransportError) as error:
         print(f"Reformulation indisponible : {error}")
@@ -675,6 +731,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
         awaiting_reply, follow_up = follow_up, False
         if controller is not None:
             controller.set_state(TrayState.LISTENING if awaiting_reply else TrayState.IDLE)
+        capture_start = metrics.perf_counter()
         try:
             if controller is not None:
                 if awaiting_reply:
@@ -744,12 +801,17 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
         if controller is not None:
             controller.set_state(TrayState.BUSY)
 
+        wake_capture_ms = None if awaiting_reply else wake_word.consume_last_capture_ms()
+        capture_ms = wake_capture_ms if wake_capture_ms is not None else metrics.elapsed_ms(capture_start)
+        turn_started_at = metrics.perf_counter()
+        stt_start = metrics.perf_counter()
         try:
             transcript = stt.audio_transcription(audio)
         except (OSError, RuntimeError) as error:
             print(f"Erreur de reconnaissance vocale : {error}")
             _say("Je n'ai pas pu reconnaître votre commande.")
             continue
+        stt_ms = metrics.elapsed_ms(stt_start)
 
         print(f"Vous : {transcript}")
         user_input = transcript.strip() if awaiting_reply else _strip_wake_word(transcript)
@@ -761,7 +823,18 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
         follow_up_source = ""
         if shutdown.is_exit_command(user_input):
             print("Jarvis : À bientôt !")
+            tts_start = metrics.perf_counter()
             _say("À bientôt !")
+            _record_turn(
+                route="exit",
+                awaiting_reply=awaiting_reply,
+                capture_ms=capture_ms,
+                stt_ms=stt_ms,
+                llm_ms=0.0,
+                tool_ms=0.0,
+                tts_ms=metrics.elapsed_ms(tts_start),
+                turn_started_at=turn_started_at,
+            )
             active = False
             continue
 
@@ -774,6 +847,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                     f"Fast-path : {function_name} "
                     f"avec les arguments {arguments}"
                 )
+                tool_start = metrics.perf_counter()
                 try:
                     result = available_functions[function_name](**arguments)
                 except application.ApplicationLookupError as error:
@@ -790,9 +864,22 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                         answer = raw if raw.casefold().startswith("il est") else f"Il est {raw}."
                     else:
                         answer = _action_reply(function_name, arguments, raw)
+                tool_ms = metrics.elapsed_ms(tool_start)
                 print(f"Résultat de {function_name} : {result}")
                 print(f"JARVIS : {answer}")
+                tts_start = metrics.perf_counter()
                 _say(answer)
+                _record_turn(
+                    route="fast_path",
+                    awaiting_reply=awaiting_reply,
+                    capture_ms=capture_ms,
+                    stt_ms=stt_ms,
+                    llm_ms=0.0,
+                    tool_ms=tool_ms,
+                    tts_ms=metrics.elapsed_ms(tts_start),
+                    turn_started_at=turn_started_at,
+                    tool_rounds=1,
+                )
                 messages.append({"role": "user", "content": user_input})
                 messages.append({"role": "assistant", "content": answer})
                 if function_name in {"open_application", "manage_timer"} and answer.rstrip().endswith("?"):
@@ -809,6 +896,13 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
         })
         tool_rounds = 0
         action_attempted = False
+        llm_ms = 0.0
+        tool_ms = 0.0
+        tts_ms = 0.0
+        prompt_eval_count = 0
+        eval_count = 0
+        trim_count = 0
+        turn_route = "llm"
         application_requests: set[str] = set()
         note_requests: set[str] = set()
         memory_requests: set[tuple[str, str]] = set()
@@ -818,16 +912,21 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
         while True:
             try:
                 removed = _trim_history(messages, protected_start)
+                trim_count += removed
                 conversation_start -= removed
                 protected_start -= removed
             except ContextBudgetError as error:
+                turn_route = "error"
                 if not action_attempted:
                     del messages[conversation_start:]
                 else:
                     messages.append({"role": "assistant", "content": str(error)})
                 print(f"Erreur de contexte : {error}")
+                tts_start = metrics.perf_counter()
                 _say(str(error))
+                tts_ms += metrics.elapsed_ms(tts_start)
                 break
+            llm_start = metrics.perf_counter()
             try:
                 response = client.chat(
                     model=OLLAMA_MODEL,
@@ -851,6 +950,8 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 )
             except (ollama.RequestError, ollama.ResponseError,
                     ConnectionError, httpx.TransportError) as error:
+                llm_ms += metrics.elapsed_ms(llm_start)
+                turn_route = "error"
                 if controller is not None and controller.stop_event.is_set():
                     active = False
                     break
@@ -868,8 +969,14 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                         "Vous pouvez réessayer."
                     )
                 print(f"Erreur de communication avec Ollama : {error}")
+                tts_start = metrics.perf_counter()
                 _say(failure_message)
+                tts_ms += metrics.elapsed_ms(tts_start)
                 break
+            llm_ms += metrics.elapsed_ms(llm_start)
+            p_tokens, e_tokens = _extract_token_counts(response)
+            prompt_eval_count += p_tokens
+            eval_count += e_tokens
 
             assistant_message = response.message
             messages.append(assistant_message)
@@ -890,7 +997,10 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                     )
                     messages.append({"role": "assistant", "content": limit_message})
                     print(f"JARVIS : {limit_message}")
+                    turn_route = "error"
+                    tts_start = metrics.perf_counter()
                     _say(limit_message)
+                    tts_ms += metrics.elapsed_ms(tts_start)
                     break
                 tool_rounds += 1
                 executed_results: list[str] = []
@@ -1046,6 +1156,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                             f"avec les arguments {arguments}"
                         )
 
+                        tool_start = metrics.perf_counter()
                         try:
                             action_attempted = True
                             result = available_functions[function_name](
@@ -1058,6 +1169,8 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                         except Exception as error:
                             result = f"Erreur pendant l'exécution : {error}"
                             consultation_only = False
+                        finally:
+                            tool_ms += metrics.elapsed_ms(tool_start)
                         if (
                             function_name == "manage_tasks"
                             and memory_action == "complete"
@@ -1082,13 +1195,22 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                     })
 
                 if application_attempted or notes_requested or media_requested or timer_requested:
-                    answer = (
-                        _present_consultation(client, user_input, executed_results)
-                        if consultation_only else " ".join(spoken_results)
-                    )
+                    if consultation_only:
+                        consult_stats: dict[str, int | float] = {}
+                        answer = _present_consultation(
+                            client, user_input, executed_results, stats=consult_stats,
+                        )
+                        llm_ms += float(consult_stats.get("llm_ms", 0.0))
+                        prompt_eval_count += int(consult_stats.get("prompt_eval_count", 0))
+                        eval_count += int(consult_stats.get("eval_count", 0))
+                        trim_count += int(consult_stats.get("trim_count", 0))
+                    else:
+                        answer = " ".join(spoken_results)
                     messages.append({"role": "assistant", "content": answer})
                     print(f"JARVIS : {answer}")
+                    tts_start = metrics.perf_counter()
                     _say(answer)
+                    tts_ms += metrics.elapsed_ms(tts_start)
                     follow_up = memory_follow_up or (
                         not notes_requested and not media_requested and answer.rstrip().endswith("?")
                     )
@@ -1102,6 +1224,7 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
 
             answer = assistant_message.content
             if not answer or not answer.strip():
+                turn_route = "error"
                 failure_message = (
                     "Le modèle n'a renvoyé aucune réponse exploitable. "
                     "Vous pouvez reformuler."
@@ -1109,15 +1232,34 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 messages.pop()
                 messages.append({"role": "assistant", "content": failure_message})
                 print(f"Erreur Ollama : {failure_message}")
+                tts_start = metrics.perf_counter()
                 _say(failure_message)
+                tts_ms += metrics.elapsed_ms(tts_start)
                 break
             print(f"JARVIS : {answer}")
+            tts_start = metrics.perf_counter()
             _say(answer)
+            tts_ms += metrics.elapsed_ms(tts_start)
             follow_up = answer.rstrip().endswith("?")
             if follow_up:
                 follow_up_source = source_input
                 follow_up_start = protected_start
             break
+
+        _record_turn(
+            route=turn_route,
+            awaiting_reply=awaiting_reply,
+            capture_ms=capture_ms,
+            stt_ms=stt_ms,
+            llm_ms=llm_ms,
+            tool_ms=tool_ms,
+            tts_ms=tts_ms,
+            turn_started_at=turn_started_at,
+            prompt_eval_count=prompt_eval_count,
+            eval_count=eval_count,
+            trim_count=trim_count,
+            tool_rounds=tool_rounds,
+        )
 
 
 if __name__ == "__main__":

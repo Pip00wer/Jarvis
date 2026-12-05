@@ -1984,11 +1984,17 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
        (re-vérification unitaire OK, nouvel essai micro optionnel avant ou après fusion).
      *Reste à faire éventuellement :* essai au micro du son de minuteur en pause barre système
      et passage à la **Phase 1** (instrumentation légère des latences).
-   - **Phase 1 — Instrumentation légère des latences en mémoire (socle du point 11, non implémenté)** ([main.py](src/jarvis/main.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py), [fast_path.py](src/jarvis/fast_path.py), [tray.py](src/jarvis/tray.py)) :
-     avant de modifier le STT ou le LLM, collecter en mémoire et en O(1) sans bloquer l'audio
-     les métriques brutes par tour (`capture_ms`, `stt_ms`, route `fast_path` vs `llm`,
-     `llm_ms`, `tool_ms`, `tts_ms`, `prompt_eval_count`, `eval_count`, occurrences `_trim_history`)
-     et les journaliser en mémoire pour obtenir une baseline chiffrée réelle sous Windows.
+   - **Phase 1 — Instrumentation légère des latences en mémoire (implémenté le 5 décembre 2026)** ([metrics.py](src/jarvis/metrics.py), [config.py](src/jarvis/config.py), [wake_word.py](src/jarvis/voice/wake_word.py), [main.py](src/jarvis/main.py), [test_metrics.py](tests/test_metrics.py), [test_wake_word.py](tests/test_wake_word.py), [test_main.py](tests/test_main.py)) :
+     collecte en mémoire et en $O(1)$ (`collections.deque(maxlen=200)` dans `MetricsStore`) sans écriture disque ni conservation de transcriptions, des métriques par tour (`route`, `awaiting_reply`, `capture_ms` post-réveil via `consume_last_capture_ms()`, `stt_ms`, `llm_ms`, `tool_ms`, `tts_ms`, `total_ms`, `prompt_eval_count`, `eval_count`, `trim_count`, `tool_rounds`) et journalisation en ligne `[Perf]` dans la console / `MemoryLogBuffer` du mode barre système.
+      *Vérifications exécutées sous Windows (CPython 3.14.5, le 5 décembre 2026) :*
+      - `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+        **354 tests découverts, 331 réussis, 23 intégrations ignorées** en 4,632 s (aucun `ResourceWarning`).
+      - `uv run --offline --no-sync python -m compileall -q src tests` et `git diff --check` : réussis.
+      - *Essai réel au microphone rapporté par l'utilisateur le 5 décembre 2026 (`--console`) :*
+        commande fast-path « Jarvis, quelle heure est-il ? » exécutée avec sortie
+        `[Perf] route=fast_path total=3504.2ms (capture=4668.6ms stt=1481.8ms llm=0.0ms tool=0.0ms tts=2020.8ms) | tokens=0+0 | trim=0`
+        (confirmant que la capture fixe post-réveil + silence est le principal levier pour la Phase 2).
+      *Reste à faire :* relever également un tour LLM réel au micro si souhaité, puis engager la Phase 2.
    - **Phase 2 — Lot 1 : Capture audio adaptative (non implémenté)** ([wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [voice_activity.py](src/jarvis/voice/voice_activity.py)) :
      réduire les temps morts (`COMMAND_PAUSE_SECONDS` et `SILENCE_DURATION` adaptatifs)
      sans couper les commandes enchaînées ni les pauses courtes, guidé par les mesures de Phase 1.
