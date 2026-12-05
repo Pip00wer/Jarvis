@@ -112,7 +112,12 @@ class SpeechToTextTests(TestCase):
         audio = np.zeros(16000, dtype=np.float32)
         with patch.object(stt, "_get_model", return_value=model):
             self.assertEqual(stt.audio_transcription(audio), "Bonjour Jarvis")
-        model.transcribe.assert_called_once_with(audio, beam_size=5, language="fr")
+        model.transcribe.assert_called_once_with(
+            audio,
+            beam_size=5,
+            language="fr",
+            initial_prompt="Salut Jarvis.",
+        )
 
     def tearDown(self):
         if stt._unload_timer is not None:

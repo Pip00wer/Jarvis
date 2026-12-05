@@ -23,6 +23,7 @@ class MainWakeWordTests(TestCase):
             patch.object(main_module.tts, "close"),
             patch.object(main_module.stt, "record_audio", return_value="audio"),
             patch.object(main_module.stt, "audio_transcription", return_value="exit"),
+            patch.object(main_module.fast_path, "match_fast_path", return_value=None),
         )
         for patcher in patches:
             patcher.start()
@@ -68,6 +69,28 @@ class MainWakeWordTests(TestCase):
         main_module.stt.audio_transcription.side_effect = ["Salut Jarvis !", "Salut Jarvis, exit"]
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_not_called()
+
+    def test_strip_wake_word_handles_whisper_phonetic_variants(self):
+        self.assertEqual(
+            main_module._strip_wake_word("J'ai revis. Quelle heure est-il?"),
+            "Quelle heure est-il?",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Gervais, quelle heure est-il ?"),
+            "quelle heure est-il ?",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Gervais m'a appelé"),
+            "Gervais m'a appelé",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Salut Jarvis. Salut Jarvis. Mets un minuteur de 10 secondes."),
+            "Mets un minuteur de 10 secondes.",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Jarvis. Jarvis. Ouvre Gemini."),
+            "Ouvre Gemini.",
+        )
 
     def test_combined_capture_is_not_followed_by_another_microphone_capture(self):
         main_module.wake_word.record_command.side_effect = ["full audio", "exit audio"]
@@ -824,6 +847,7 @@ class NotesOrchestrationTests(TestCase):
             patch.object(main_module.stt, "audio_transcription",
                          side_effect=["Prends une note : café ?", "exit"]),
             patch.object(main_module.notes, "NOTES_DB_PATH", self.path),
+            patch.object(main_module.fast_path, "match_fast_path", return_value=None),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1419,6 +1443,7 @@ class MainTimerTests(TestCase):
             patch.object(main_module.stt, "unload"),
             patch.object(main_module.stt, "record_audio", return_value="audio"),
             patch.object(main_module.stt, "audio_transcription", return_value="exit"),
+            patch.object(main_module.fast_path, "match_fast_path", return_value=None),
         )
         for patcher in patches:
             patcher.start()

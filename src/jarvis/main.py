@@ -563,7 +563,11 @@ def _say(text: str) -> None:
 
 def _strip_wake_word(transcript: str) -> str:
     return re.sub(
-        r"^\s*(?:salut[\s,;:!?.…-]+)?(?:jarvis(?:se)?|jervis|jarvie)\b[\s,;:!?.…-]*",
+        r"^(?:\s*(?:"
+        r"(?:salut[\s,;:!?.…-]+)?(?:jarvis(?:se)?|jervis|jarvie|gervis)\b[\s,;:!?.…-]*"
+        r"|(?:salut[\s,;:!?.…-]+)?j['’]ai\s+revis\b[\s,;:!?.…-]*"
+        r"|(?:salut[\s,;:!?.…-]+)?gervais\b(?:\s*[,;:!?.…-]+\s*|\s*$)"
+        r"))+",
         "", transcript, count=1, flags=re.IGNORECASE,
     ).strip()
 
@@ -772,6 +776,9 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 )
                 try:
                     result = available_functions[function_name](**arguments)
+                except application.ApplicationLookupError as error:
+                    result = str(error)
+                    answer = result
                 except tts.TextToSpeechError:
                     raise
                 except Exception as error:
@@ -788,6 +795,10 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 _say(answer)
                 messages.append({"role": "user", "content": user_input})
                 messages.append({"role": "assistant", "content": answer})
+                if function_name in {"open_application", "manage_timer"} and answer.rstrip().endswith("?"):
+                    follow_up = True
+                    follow_up_source = source_input
+                    follow_up_start = len(messages) - 2
                 continue
 
         conversation_start = len(messages)

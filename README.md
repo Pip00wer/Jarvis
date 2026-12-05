@@ -176,12 +176,13 @@ ainsi que la question et ses réponses pendant une clarification.
 Les notes et tâches SQLite ne sont pas supprimées par ce nettoyage.
 
 Pour les commandes vocales courantes et non ambiguës (heure, pause/reprise/suivant/précédent,
-volume général Windows sans application ciblée, minuteurs simples sans libellé),
-un **fast-path déterministe** ([fast_path.py](src/jarvis/fast_path.py)) exécute
-directement l'outil local sur correspondance exacte de la phrase complète, sans
-appeler ni recharger Ollama (**0 token**). Toute négation, explication,
-application nommée, réponse de suivi ou formulation incertaine reste déléguée
-normalement à Qwen3.
+volume général Windows ou par application, minuteurs avec durées en chiffres/lettres,
+libellés et annulation ciblée, notes rapides explicites et ouverture d'application
+avec confirmation vocale obligatoire), un **fast-path déterministe**
+([fast_path.py](src/jarvis/fast_path.py)) exécute directement l'outil local sur
+correspondance stricte de la phrase complète, sans appeler ni recharger Ollama (**0 token**).
+Toute négation, explication, question ouverte, réponse de suivi ou formulation incertaine
+reste déléguée normalement à Qwen3.
 
 Une demande ou des résultats qui ne tiennent pas seuls dans le budget
 déclenchent un avertissement explicite, sans envoi du contexte trop grand
