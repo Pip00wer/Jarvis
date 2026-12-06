@@ -734,6 +734,21 @@ aucune transcription ni écrire sur disque) détaillant la route (`fast_path`,
 `llm`, `exit`, `error`), les durées `capture` / `stt` / `llm` / `tool` / `tts`
 et les tokens consommés.
 
+### API locale de supervision (`127.0.0.1`)
+
+Jarvis démarre un serveur HTTP local léger ([local_api.py](src/jarvis/local_api.py))
+strictement lié à `127.0.0.1` sur le port `8765` par défaut (configurable via
+`JARVIS_API_PORT` entre `1024` et `65535`, ou `off` pour le désactiver ; si le
+port est déjà occupé, un avertissement est affiché sans bloquer l'assistant) :
+
+- `GET /status` : état courant (`state`, `paused`), état du moteur STT
+  (`backend`, `loaded`) et statut Ollama local (`/api/ps`).
+- `GET /metrics` (`?limit=N`) : résumé agrégé et derniers tours numériques
+  issus de [metrics.py](src/jarvis/metrics.py) (aucune transcription exposée).
+- `POST /control/pause`, `POST /control/resume`, `POST /control/stop` :
+  contrôle du runtime en mode barre système (requêtes avec en-tête `Host`
+  non local ou `Origin` / `Sec-Fetch-Site` cross-site refusées, sans CORS).
+
 ### Comparer les modèles de compréhension
 
 Le comparatif utilise des demandes synthétiques en français, sans consulter

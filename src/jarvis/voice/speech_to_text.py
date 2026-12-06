@@ -54,6 +54,16 @@ def required_model_files(backend: str | None = None) -> tuple[Path, ...]:
     return tuple(WHISPER_MODEL / name for name in WHISPER_FILES)
 
 
+def get_status() -> dict[str, Any]:
+    """Retourne l'état courant du moteur STT sans charger de modèle."""
+    with _lock:
+        return {
+            "backend": get_stt_backend(),
+            "loaded": model is not None,
+            "loaded_backend": _model_backend,
+        }
+
+
 def _get_model():
     global model, _model_backend
 

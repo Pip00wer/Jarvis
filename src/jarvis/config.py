@@ -33,6 +33,8 @@ OLLAMA_CONTEXT_TOKENS = 8192
 OLLAMA_KEEP_ALIVE_SECONDS = 60
 WHISPER_IDLE_SECONDS = 60
 DEFAULT_WAKE_WORD_GAIN = 1.0
+LOCAL_API_HOST = "127.0.0.1"
+DEFAULT_LOCAL_API_PORT = 8765
 
 
 def parse_wake_word_gain(raw: str | None, default: float = DEFAULT_WAKE_WORD_GAIN) -> float:
@@ -70,6 +72,30 @@ def parse_stt_backend(raw: str | None, default: str = DEFAULT_STT_BACKEND) -> st
 
 def get_stt_backend() -> str:
     return parse_stt_backend(os.environ.get("JARVIS_STT_BACKEND"))
+
+
+def parse_local_api_port(raw: str | None, default: int = DEFAULT_LOCAL_API_PORT) -> int | None:
+    """Valide le port de l'API locale (entier 0 ou 1024..65535, ou off/none)."""
+    if raw is None or not raw.strip():
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned in {"off", "none", "disabled"}:
+        return None
+    try:
+        port = int(cleaned)
+    except ValueError as error:
+        raise ValueError(
+            f"JARVIS_API_PORT invalide ({raw!r}) : attendu un port (1024..65535, 0) ou 'off'."
+        ) from error
+    if port != 0 and not 1024 <= port <= 65535:
+        raise ValueError(
+            f"JARVIS_API_PORT hors plage ({raw!r}) : attendu entre 1024 et 65535 (ou 0 / 'off')."
+        )
+    return port
+
+
+def get_local_api_port() -> int | None:
+    return parse_local_api_port(os.environ.get("JARVIS_API_PORT"))
 
 
 def __getattr__(name: str):
