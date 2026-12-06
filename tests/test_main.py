@@ -64,11 +64,15 @@ class MainWakeWordTests(TestCase):
         main_module.stt.audio_transcription.side_effect = ["", "exit"]
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_not_called()
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertIn("Je n'ai pas entendu de commande.", spoken)
 
     def test_wake_word_alone_does_not_call_model_or_tools(self):
         main_module.stt.audio_transcription.side_effect = ["Salut Jarvis !", "Salut Jarvis, exit"]
         self.assertEqual(main_module.main(), 0)
         self.client.chat.assert_not_called()
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertIn("Je n'ai pas entendu de commande.", spoken)
 
     def test_strip_wake_word_handles_whisper_phonetic_variants(self):
         self.assertEqual(
@@ -179,6 +183,16 @@ class MainWakeWordTests(TestCase):
     def test_silent_follow_up_returns_to_wake_word_quietly(self):
         main_module.stt.record_audio.side_effect = ["audio", None, "audio"]
         main_module.stt.audio_transcription.side_effect = ["Bonjour", "exit"]
+        self.client.chat.return_value = self.response("Puis-je vous aider ?")
+
+        self.assertEqual(main_module.main(), 0)
+
+        self.assertEqual(main_module.wake_word.record_command.call_count, 2)
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertNotIn("Je n'ai pas entendu de commande.", spoken)
+
+    def test_empty_follow_up_transcription_returns_to_wake_word_quietly(self):
+        main_module.stt.audio_transcription.side_effect = ["Bonjour", "", "exit"]
         self.client.chat.return_value = self.response("Puis-je vous aider ?")
 
         self.assertEqual(main_module.main(), 0)

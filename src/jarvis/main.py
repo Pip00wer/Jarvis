@@ -898,6 +898,10 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
         user_input = transcript.strip() if awaiting_reply else _strip_wake_word(transcript)
 
         if not user_input:
+            if awaiting_reply:
+                print("Pas de réponse, retour en veille.")
+            else:
+                _say("Je n'ai pas entendu de commande.")
             continue
 
         source_input = f"{follow_up_source}\n{user_input}" if awaiting_reply else user_input
