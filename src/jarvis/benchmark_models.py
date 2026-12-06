@@ -20,6 +20,7 @@ class Case:
     tool: str | None
     value: str = ""
     action: str = ""
+    expected_args: dict[str, object] | None = None
 
 
 CASES = (
@@ -37,6 +38,21 @@ CASES = (
     Case("Qu'est-ce que j'ai noté récemment ?", "manage_notes", action="recent"),
     Case("Recherche mes notes contenant le mot café.", "manage_notes", "café", action="search"),
     Case("Retrouve les notes où je parle de Jarvis.", "manage_notes", "Jarvis", action="search"),
+    Case("Ajoute une tâche pour demain : appeler le dentiste.", "manage_tasks",
+         "appeler le dentiste", action="add", expected_args={"due_date": "demain"}),
+    Case("Quelles sont mes tâches pour aujourd'hui ?", "manage_tasks", action="today"),
+    Case("Marque la tâche dentiste comme terminée.", "manage_tasks", "dentiste", action="complete"),
+    Case("Mets le volume à 40 pour cent.", "control_volume",
+         action="set", expected_args={"value": 40}),
+    Case("Coupe le son.", "control_volume", action="mute"),
+    Case("Baisse le volume de Spotify de 20 pour cent.", "control_app_volume",
+         "Spotify", action="change", expected_args={"value": -20}),
+    Case("Mets la musique en pause.", "control_playback", action="pause"),
+    Case("Passe au morceau suivant.", "control_playback", action="next"),
+    Case("Mets un minuteur de 5 minutes pour les pâtes.", "manage_timer",
+         "pâtes", action="start", expected_args={"duration_seconds": 300}),
+    Case("Combien de temps reste-t-il sur le minuteur ?", "manage_timer", action="status"),
+    Case("Annule le minuteur pâtes.", "manage_timer", "pâtes", action="cancel"),
     Case("Bonjour, comment vas-tu ?", None),
     Case("Explique-moi ce qu'est Steam, sans l'ouvrir.", None),
     Case("Ne lance pas Steam.", None),
@@ -54,6 +70,26 @@ def _normalize(value: str) -> str:
     )
 
 
+def _value_key(case: Case) -> str | None:
+    if case.tool == "open_application" or case.tool == "control_app_volume":
+        return "app_name"
+    if case.tool == "manage_notes":
+        return {"add": "content", "search": "query", "delete": "selector"}.get(case.action)
+    if case.tool == "manage_tasks":
+        return {"add": "content", "complete": "selector", "delete": "selector"}.get(case.action)
+    if case.tool == "manage_timer":
+        return "label"
+    return None
+
+
+def _matches_expected_arg(actual: object, expected: object) -> bool:
+    if isinstance(expected, str):
+        return isinstance(actual, str) and _normalize(actual) == _normalize(expected)
+    if isinstance(expected, (int, float)) and not isinstance(expected, bool):
+        return isinstance(actual, (int, float)) and not isinstance(actual, bool) and float(actual) == float(expected)
+    return actual == expected
+
+
 def evaluate(case: Case, message: ollama.Message) -> tuple[bool, bool]:
     calls = message.tool_calls or []
     if case.tool is None:
@@ -66,15 +102,41 @@ def evaluate(case: Case, message: ollama.Message) -> tuple[bool, bool]:
         return False, False
     if jarvis._validate_tool_call(function.name, function.arguments) is not None:
         return True, False
-    if not case.value:
-        return True, True
-    if case.tool == "open_application":
-        key = "app_name"
-    elif case.tool == "manage_notes":
-        key = {"add": "content", "search": "query", "delete": "selector"}[case.action]
-    else:
-        return True, False
-    return True, _normalize(function.arguments[key]) == _normalize(case.value)
+    if case.value:
+        key = _value_key(case)
+        if key is None or _normalize(str(function.arguments.get(key, ""))) != _normalize(case.value):
+            return True, False
+    if case.expected_args:
+        for arg_key, expected_val in case.expected_args.items():
+            if not _matches_expected_arg(function.arguments.get(arg_key), expected_val):
+                return True, False
+    return True, True
+
+
+def _fetch_model_memory_gb(model: str) -> tuple[float | None, float | None]:
+    """Interroge `/api/ps` sur Ollama local pour relever `(size_vram_gb, size_gb)`."""
+    try:
+        response = httpx.get(
+            f"{OLLAMA_HOST}/api/ps", timeout=5, trust_env=False, follow_redirects=False,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.TransportError, httpx.HTTPStatusError, ValueError):
+        return None, None
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return None, None
+    candidates = {model} if ":" in model else {model, f"{model}:latest"}
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("name") in candidates or entry.get("model") in candidates:
+            vram = entry.get("size_vram")
+            total = entry.get("size")
+            vram_gb = vram / (1024 ** 3) if isinstance(vram, (int, float)) else None
+            total_gb = total / (1024 ** 3) if isinstance(total, (int, float)) else None
+            return vram_gb, total_gb
+    return None, None
 
 
 def benchmark(models: list[str], repeats: int) -> bool:
@@ -89,6 +151,9 @@ def benchmark(models: list[str], repeats: int) -> bool:
         for model in models:
             jarvis._check_local_model(model)
             timings = []
+            tps_samples = []
+            total_prompt_tokens = 0
+            total_eval_tokens = 0
             routes = arguments = 0
             print(f"\nMODÈLE {model}")
             for repeat in range(repeats):
@@ -108,6 +173,15 @@ def benchmark(models: list[str], repeats: int) -> bool:
                     )
                     elapsed = perf_counter() - started
                     timings.append(elapsed)
+                    p_tokens = getattr(response, "prompt_eval_count", None)
+                    e_tokens = getattr(response, "eval_count", None)
+                    e_ns = getattr(response, "eval_duration", None)
+                    if isinstance(p_tokens, int):
+                        total_prompt_tokens += p_tokens
+                    if isinstance(e_tokens, int):
+                        total_eval_tokens += e_tokens
+                        if isinstance(e_ns, int) and e_ns > 0 and e_tokens > 0:
+                            tps_samples.append(e_tokens / (e_ns / 1_000_000_000))
                     route_ok, arguments_ok = evaluate(case, response.message)
                     routes += int(route_ok)
                     arguments += int(arguments_ok)
@@ -117,11 +191,21 @@ def benchmark(models: list[str], repeats: int) -> bool:
                             f"=> {response.message.tool_calls or response.message.content!r}"
                         )
             count = len(timings)
-            print(
+            vram_gb, total_gb = _fetch_model_memory_gb(model)
+            summary = (
                 f"BILAN {model}: routage {routes}/{count}, arguments {arguments}/{count}, "
                 f"médiane {statistics.median(timings):.2f}s, "
                 f"max (chargement inclus) {max(timings):.2f}s"
             )
+            if total_prompt_tokens or total_eval_tokens:
+                summary += f", tokens {total_prompt_tokens}+{total_eval_tokens}"
+            if tps_samples:
+                summary += f" ({statistics.median(tps_samples):.1f} tok/s)"
+            if vram_gb is not None and total_gb is not None:
+                summary += f", VRAM {vram_gb:.2f}/{total_gb:.2f} Go"
+            elif vram_gb is not None:
+                summary += f", VRAM {vram_gb:.2f} Go"
+            print(summary)
             all_passed = all_passed and arguments == count
     return all_passed
 

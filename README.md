@@ -18,15 +18,17 @@ uv run --no-sync python -m jarvis.prepare_models
 Le service Ollama doit être lancé. `ollama serve` permet de le démarrer
 si l'application Ollama ne le fait pas déjà.
 
-La préparation télécharge la voix Piper `fr_FR-siwis-medium` et prépare
-Whisper `small` à partir du cache Hugging Face ou d'un téléchargement.
-Elle est réexécutable : les fichiers déjà présents et non vides sont conservés.
-Le modèle Whisper représente environ 484 Mo, en plus de la voix Piper et du
-modèle Ollama. Le cache Hugging Face peut conserver une copie supplémentaire.
+La préparation télécharge la voix Piper `fr_FR-siwis-medium` et prépare par
+défaut le modèle STT Parakeet TDT 0.6B v3 (`onnx-asr`, `int8` CPU) depuis
+Hugging Face (`--stt whisper` permet de préparer en plus le repli Whisper
+`small`, environ 484 Mo). Elle est réexécutable : les fichiers déjà présents et
+non vides sont conservés. Le cache Hugging Face peut conserver une copie
+supplémentaire.
 
-Les modèles Piper et Whisper sont placés dans `%LOCALAPPDATA%\Jarvis\models`,
-indépendamment du répertoire de lancement. Pour un autre emplacement, définir
-la même variable avant **la préparation et le lancement** :
+Les modèles Piper et STT (Parakeet / Whisper) sont placés dans
+`%LOCALAPPDATA%\Jarvis\models`, indépendamment du répertoire de lancement. Pour
+un autre emplacement, définir la même variable avant **la préparation et le
+lancement** :
 
 ```powershell
 $env:JARVIS_MODELS_DIR = "D:\Jarvis\models"
@@ -119,10 +121,10 @@ Il n'y a **aucun secours vers le cloud**. Ce fonctionnement local n'est pas
 un pare-feu Windows : il ne bloque pas le trafic propre au service Ollama
 ou aux applications que l'utilisateur demande d'ouvrir.
 
-## Veille et mémoire (LLM et Whisper)
+## Veille et mémoire (LLM et STT)
 
-Jarvis reste à l'écoute, mais ne garde ni Qwen ni Whisper chargés en
-permanence :
+Jarvis reste à l'écoute, mais ne garde ni Qwen ni le moteur STT (Parakeet ou
+Whisper) chargés en permanence :
 
 - **LLM (Ollama) :** chaque génération, y compris une reformulation de
   consultation et le comparatif de modèles, transmet `keep_alive=60` à Ollama :
@@ -133,12 +135,12 @@ permanence :
   déchargement est géré par Ollama, même en attente du mot d'activation ou
   après fermeture ; Jarvis ne force pas son déchargement à la fermeture car
   une autre application peut partager le même modèle.
-- **STT (Whisper) :** après **une minute d'inactivité** (`WHISPER_IDLE_SECONDS`
-  dans [config.py](src/jarvis/config.py)), Whisper `small` est déchargé en
-  arrière-plan (jamais pendant une transcription). Dès la détection du mot
-  d'activation, un rechargement anticipé (`preload`) démarre en arrière-plan
-  pendant la capture de la demande, et le timer d'inactivité est annulé à
-  l'arrêt de Jarvis.
+- **STT (Parakeet / Whisper) :** après **une minute d'inactivité**
+  (`WHISPER_IDLE_SECONDS` dans [config.py](src/jarvis/config.py)), le modèle STT
+  actif est déchargé en arrière-plan (jamais pendant une transcription). Dès la
+  détection du mot d'activation, un rechargement anticipé (`preload`) démarre en
+  arrière-plan pendant la capture de la demande, et le timer d'inactivité est
+  annulé à l'arrêt de Jarvis.
 
 L'historique reste dans Jarvis, avec ses limites habituelles, et les
 notes/tâches SQLite ne sont pas affectées. Aucun préchargement du LLM n'est
@@ -742,9 +744,10 @@ installés dans Ollama ; le comparatif ne télécharge rien :
 uv run --offline --no-sync python -m jarvis.benchmark_models --models llama3.2:latest qwen3:8b --repeats 2
 ```
 
-Il vérifie le routage vers les outils, leurs arguments et l'absence d'appel
-dans les cas négatifs, puis affiche la médiane des durées et le maximum
-(chargement inclus). Les demandes de conversation exigent seulement une réponse
+Il vérifie le routage vers les 8 outils, leurs arguments et l'absence d'appel
+dans les cas négatifs, puis affiche la médiane des durées, le maximum
+(chargement inclus), les tokens/débit et la VRAM occupée via `/api/ps`
+lorsqu'elle est disponible. Les demandes de conversation exigent seulement une réponse
 non vide sans outil : ce n'est pas une évaluation sémantique complète.
 La température est à zéro, la graine à 42 et `think=False` désactive le mode
 réflexion pour ce comparatif vocal. Chaque appel est limité à 512 tokens.
