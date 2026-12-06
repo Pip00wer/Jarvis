@@ -254,6 +254,84 @@ def _extract_token_counts(response: object) -> tuple[int, int]:
     )
 
 
+def _consume_chat_response(
+    raw_response: object,
+    controller: RuntimeController | None,
+) -> tuple[object, int, int, bool | None, float]:
+    """Consomme une réponse Ollama (streamée ou synchrone) et lance le TTS par phrases."""
+    if hasattr(raw_response, "message"):
+        p_tokens, e_tokens = _extract_token_counts(raw_response)
+        return raw_response.message, p_tokens, e_tokens, None, 0.0
+
+    stop_event = controller.stop_event if controller is not None else None
+    speaker = tts.StreamingSpeaker(stop_event=stop_event)
+    content_parts: list[str] = []
+    tool_calls: list[Any] = []
+    sentence_buffer = ""
+    prompt_tokens = 0
+    eval_tokens = 0
+    speaking_started = False
+
+    try:
+        for chunk in raw_response:  # type: ignore[union-attr]
+            if stop_event is not None and stop_event.is_set():
+                speaker.abort()
+                break
+            chunk_message = getattr(chunk, "message", None)
+            if chunk_message is not None:
+                chunk_tools = getattr(chunk_message, "tool_calls", None)
+                if chunk_tools:
+                    tool_calls.extend(chunk_tools)
+                delta = getattr(chunk_message, "content", None)
+                if isinstance(delta, str) and delta:
+                    content_parts.append(delta)
+                    if not tool_calls:
+                        sentence_buffer += delta
+                        sentences, sentence_buffer = tts.iter_complete_sentences(sentence_buffer)
+                        for sentence in sentences:
+                            if not speaking_started and controller is not None:
+                                controller.set_state(TrayState.BUSY)
+                            speaking_started = True
+                            speaker.push(sentence)
+            p_tok, e_tok = _extract_token_counts(chunk)
+            if p_tok:
+                prompt_tokens = p_tok
+            if e_tok:
+                eval_tokens = e_tok
+    except Exception:
+        speaker.abort()
+        raise
+
+    full_content = "".join(content_parts)
+    assistant_message = ollama.Message(
+        role="assistant",
+        content=full_content,
+        tool_calls=tool_calls or None,
+    )
+
+    if tool_calls:
+        if speaking_started:
+            speaker.abort()
+        return assistant_message, prompt_tokens, eval_tokens, None, 0.0
+
+    if not full_content.strip() or (stop_event is not None and stop_event.is_set()):
+        speaker.abort()
+        return assistant_message, prompt_tokens, eval_tokens, None, 0.0
+
+    if not speaking_started:
+        # Réponse courte sans ponctuation finale : la prononcer via _say() classique.
+        return assistant_message, prompt_tokens, eval_tokens, None, 0.0
+
+    remainder = sentence_buffer.strip()
+    if remainder:
+        speaker.push(remainder)
+
+    tts_wait_start = metrics.perf_counter()
+    spoken_ok = speaker.finish()
+    tts_wait_ms = metrics.elapsed_ms(tts_wait_start)
+    return assistant_message, prompt_tokens, eval_tokens, spoken_ok, tts_wait_ms
+
+
 def _record_turn(
     *,
     route: str,
@@ -931,11 +1009,12 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 break
             llm_start = metrics.perf_counter()
             try:
-                response = client.chat(
+                raw_response = client.chat(
                     model=OLLAMA_MODEL,
                     keep_alive=OLLAMA_KEEP_ALIVE_SECONDS,
                     messages=messages,
                     think=False,
+                    stream=True,
                     options={
                         "num_ctx": OLLAMA_CONTEXT_TOKENS,
                         "num_predict": MAX_RESPONSE_TOKENS, "temperature": 0, "seed": 42,
@@ -950,6 +1029,9 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                         media.control_playback,
                         timers.manage_timer,
                     ],
+                )
+                assistant_message, p_tokens, e_tokens, streamed_spoken, streamed_tts_ms = (
+                    _consume_chat_response(raw_response, controller)
                 )
             except (ollama.RequestError, ollama.ResponseError,
                     ConnectionError, httpx.TransportError) as error:
@@ -976,12 +1058,9 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 _say(failure_message)
                 tts_ms += metrics.elapsed_ms(tts_start)
                 break
-            llm_ms += metrics.elapsed_ms(llm_start)
-            p_tokens, e_tokens = _extract_token_counts(response)
+            llm_ms += round(max(0.0, metrics.elapsed_ms(llm_start) - streamed_tts_ms), 1)
             prompt_eval_count += p_tokens
             eval_count += e_tokens
-
-            assistant_message = response.message
             messages.append(assistant_message)
 
             tool_calls = assistant_message.tool_calls
@@ -1240,9 +1319,14 @@ def _run(client: ollama.Client, controller: RuntimeController | None = None) -> 
                 tts_ms += metrics.elapsed_ms(tts_start)
                 break
             print(f"JARVIS : {answer}")
-            tts_start = metrics.perf_counter()
-            _say(answer)
-            tts_ms += metrics.elapsed_ms(tts_start)
+            if streamed_spoken is None:
+                tts_start = metrics.perf_counter()
+                _say(answer)
+                tts_ms += metrics.elapsed_ms(tts_start)
+            else:
+                tts_ms += streamed_tts_ms
+                if not streamed_spoken:
+                    raise tts.TextToSpeechError(f"Réponse non prononcée : {answer}")
             follow_up = answer.rstrip().endswith("?")
             if follow_up:
                 follow_up_source = source_input
