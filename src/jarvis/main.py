@@ -10,9 +10,10 @@ from jarvis.config import (
     OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST, OLLAMA_KEEP_ALIVE_SECONDS, OLLAMA_MODEL,
     PIPER_CONFIG, PIPER_MODEL,
     SYSTEM_TOOLS_TOKEN_BUDGET,
-    get_wake_word_gain, require_files,
+    get_local_api_port, get_wake_word_gain, require_files,
 )
 from jarvis import fast_path, metrics
+from jarvis.local_api import LocalApiServer
 from jarvis.runtime import RuntimeController, TrayState
 from jarvis.tools import application, media, notes, shutdown, time, timers
 from jarvis.voice import INFERENCE_ERRORS
@@ -731,7 +732,16 @@ def main(controller: RuntimeController | None = None) -> int:
     _active_controller = controller
     if controller is not None:
         controller.set_state(TrayState.STARTING)
+    api_server: LocalApiServer | None = None
     try:
+        api_port = get_local_api_port()
+        if api_port is not None:
+            candidate_server = LocalApiServer(controller=controller, port=api_port)
+            try:
+                candidate_server.start()
+                api_server = candidate_server
+            except OSError as error:
+                print(f"API locale désactivée (port {api_port} indisponible) : {error}")
         with _prepare() as client:
             if controller is not None:
                 controller.register_client(client)
@@ -755,12 +765,16 @@ def main(controller: RuntimeController | None = None) -> int:
     finally:
         _active_controller = previous_controller
         try:
-            timers.clear_all()
+            if api_server is not None:
+                api_server.stop()
         finally:
             try:
-                tts.close()
+                timers.clear_all()
             finally:
-                stt.unload()
+                try:
+                    tts.close()
+                finally:
+                    stt.unload()
     return 0
 
 

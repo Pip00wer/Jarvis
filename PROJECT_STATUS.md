@@ -100,6 +100,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `qwen3:8b`, réflexion désactivée, température zéro, contexte de 8 192 tokens et historique en mémoire borné en taille et en tours |
 | Routage déterministe 0 token | [fast_path.py](src/jarvis/fast_path.py) | Correspondance stricte avant Ollama (heure, multimédia, volume général et par application, minuteurs chiffres/lettres/libellés/annulation, notes rapides, ouverture d'app avec confirmation) |
 | Métriques en mémoire | [metrics.py](src/jarvis/metrics.py) | Tampon borné `O(1)` (`deque(maxlen=200)`), durées par étape et tokens par tour, trace `[Perf]` sans transcription conservée |
+| API locale de supervision | [local_api.py](src/jarvis/local_api.py) | `ThreadingHTTPServer` lié à `127.0.0.1:8765` (`JARVIS_API_PORT`), `/status`, `/metrics`, `/control/*`, garde-fous `Host`/`Origin`, zéro dépendance |
 | Lancement pratique Windows et barre système | [launcher.py](src/jarvis/launcher.py), [tray.py](src/jarvis/tray.py), [runtime.py](src/jarvis/runtime.py), [launch_jarvis.cmd](launch_jarvis.cmd) | Vérification locale Ollama + démarrage auto `ollama serve` (10 s max), mode tray Win32 pur (`pywin32`, sans console via `pythonw.exe`, 5 états, pause micro, journal en mémoire, verrou d'instance unique), raccourci Menu Démarrer opt-in |
 | Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
 | Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
@@ -2059,13 +2060,17 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
        - `qwen3:4b-instruct` : 56/58 routage, 44/58 arguments, médiane `0.30s` (`141.2 tok/s`, `3.61 Go` VRAM) — remplissage d'arguments hors-sujet (`value=0` sur `mute`, `selector="1"` sur `add`, etc.).
        - `ministral-3:3b` : 38/58 routage, 36/58 arguments, médiane `0.20s` (`165.8 tok/s`, `3.03 Go` VRAM) — hallucinations de réponses sans appel d'outil.
      *Décision :* **`qwen3:8b` conservé par défaut** (100 % fiable, déjà à `0.28s` médian, déchargé après 60 s d'inactivité et contourné à 0 Go VRAM par le `fast_path` pour les commandes courantes). Les 3 modèles de test ont été supprimés d'Ollama.
-   - **Phase 5 — API locale `127.0.0.1` et GUI compagnon découplée (non implémenté)** ([runtime.py](src/jarvis/runtime.py), [tray.py](src/jarvis/tray.py)) :
-     une fois le pipeline vocal stabilisé, exposer une **API locale (`127.0.0.1`)** sur les métriques
-     posées en Phase 1 (historique glissant en mémoire, statut chargé/déchargé de Whisper et d'Ollama
-     via `/api/ps` / `size_vram`, RAM/CPU, tokens économisés via `fast_path.py`, commandes de contrôle)
-     et brancher une **GUI** purement cliente de cette API.
-     *Garde-fous :* exposition strictement limitée à `127.0.0.1`, données conservées en mémoire par défaut
-     (confidentialité des transcriptions/notes) et collecte testable unitairement avec mocks.
+   - **Phase 5 — API locale `127.0.0.1` et GUI compagnon découplée :**
+     - **Lot 1 : API locale `127.0.0.1` (implémenté et testé le 6 décembre 2026)** ([local_api.py](src/jarvis/local_api.py), [config.py](src/jarvis/config.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [main.py](src/jarvis/main.py), [test_local_api.py](tests/test_local_api.py), [test_speech_to_text.py](tests/test_speech_to_text.py)) :
+       serveur `ThreadingHTTPServer` sans dépendance externe lié exclusivement à `127.0.0.1:8765` (`JARVIS_API_PORT` ou `off`), démarré de façon non bloquante dans `main()`, avec table de routage centralisée (`GET /status`, `GET /metrics`, `POST /control/pause`, `POST /control/resume`, `POST /control/stop`), état STT sans chargement via `speech_to_text.get_status()`, relevé Ollama `/api/ps` borné à 1,5 s, et garde-fous locaux (validation `Host` local, rejet `Origin` / `Sec-Fetch-Site` cross-site sur `POST`, zéro CORS, corps borné à 4 Ko, aucune transcription ni note exposée).
+       *Vérifications exécutées sous Windows (CPython 3.14.5, le 6 décembre 2026) :*
+       - `uv run --offline --no-sync python -W error::ResourceWarning -m unittest tests.test_local_api -v` : **8/8 réussis** (serveur réel sur `127.0.0.1:0`, mocks Ollama/STT, aucun `ResourceWarning`).
+       - `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` : **389 tests découverts, 365 réussis, 24 intégrations ignorées** en 60,978 s (aucun `ResourceWarning`).
+       - `uv run --offline --no-sync python -m compileall -q src tests` et `git diff --check` : réussis.
+       - *Essai réel sous Windows rapporté par l'utilisateur le 6 décembre 2026 (`launch_jarvis.cmd` en mode barre système) :*
+         `GET /status` (`state="idle"`, `stt.backend="parakeet"`, `stt.loaded=True`, `ollama.reachable=True`), `GET /metrics?limit=5`, `POST /control/pause`, `POST /control/resume` et `POST /control/stop` tous validés.
+     - **Lot 2 : GUI compagnon découplée (non implémenté)** ([runtime.py](src/jarvis/runtime.py), [tray.py](src/jarvis/tray.py)) :
+       brancher une **GUI** purement cliente de cette API locale (à compléter selon les besoins : flux de logs en mémoire, minuteurs actifs, notes/tâches).
    - **Phase 6 — Ouverture long terme (pistes non implémentées)** :
      recherche sémantique locale sur les notes/tâches SQLite (index/embeddings locaux chiffrés) et
      nouveaux outils Windows ciblés (presse-papiers, fenêtres ou passerelle MCP locale), en conservant

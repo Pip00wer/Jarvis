@@ -300,3 +300,24 @@ class SpeechToTextTests(TestCase):
             ):
                 stt._get_model()
             loader.assert_not_called()
+
+    def test_get_status_reports_loaded_state_without_loading_model(self):
+        with (
+            patch.dict(os.environ, {"JARVIS_STT_BACKEND": "parakeet"}),
+            patch.object(stt, "model", None),
+            patch.object(stt, "_model_backend", None),
+        ):
+            self.assertEqual(
+                stt.get_status(),
+                {"backend": "parakeet", "loaded": False, "loaded_backend": None},
+            )
+
+        with (
+            patch.dict(os.environ, {"JARVIS_STT_BACKEND": "whisper"}),
+            patch.object(stt, "model", object()),
+            patch.object(stt, "_model_backend", "whisper"),
+        ):
+            self.assertEqual(
+                stt.get_status(),
+                {"backend": "whisper", "loaded": True, "loaded_backend": "whisper"},
+            )
