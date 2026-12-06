@@ -2025,9 +2025,17 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
        - Confirmation vocale « Oui » : `Durée : 1.12s`–`1.20s` ; écoutes de suivi : `Durée : 1.44s`–`1.48s`.
        - L'utilisateur confirme que le fonctionnement est bon ; les pauses longues post-réveil (`~1,5 s`) et dictées longues (`> 2 s`) restent testées sur flux synthétique et mocks.
      *Reste à faire :* engager la **Phase 3a** (Streaming TTS vers Piper).
-   - **Phase 3 — Streaming TTS puis migration STT (non implémenté)** :
+   - **Phase 3 — Streaming TTS puis migration STT** :
      - **3a — Streaming TTS vers Piper (extrait du Lot 4)** ([main.py](src/jarvis/main.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py)) :
-       diffuser les réponses conversationnelles phrase par phrase vers Piper, indépendamment du modèle LLM.
+       diffuser les réponses conversationnelles phrase par phrase vers Piper, indépendamment du modèle LLM (implémenté le 6 décembre 2026 sur `perf/streaming-tts`).
+        - `iter_complete_sentences()` et `StreamingSpeaker` dans [text_to_speech.py](src/jarvis/voice/text_to_speech.py) : pipeline asynchrone en mémoire (file de phrases + thread de synthèse WAV `BytesIO` protégé par `_voice_lock` + thread de lecture `pygame.mixer.music` avec reprise `reinitialize()` et gestion de `stop_event` / `abort()`), sans écriture disque ni `ResourceWarning`.
+        - Streaming Ollama (`stream=True`) dans [main.py](src/jarvis/main.py) via `_consume_chat_response()` : dès qu'une phrase complète arrive sans `tool_calls`, la synthèse et la lecture démarrent avant la fin de la génération LLM, tout en conservant `speak()` synchrone pour le fast-path, `_present_consultation`, les confirmations et les minuteurs, ainsi que la compatibilité avec les retours synchrones dans les tests existants.
+        *Vérifications exécutées sous Windows (CPython 3.14.5, le 6 décembre 2026) :*
+        - `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` : **369 tests découverts, 346 réussis, 23 intégrations ignorées** en 5,369 s (mocks uniquement, aucun `ResourceWarning`).
+        - `uv run --offline --no-sync python -m compileall -q src tests` et `git diff --check` : réussis.
+        *Essai réel au microphone rapporté par l'utilisateur le 6 décembre 2026 (`--console`) :*
+        - Question ouverte sur les trous noirs (4 phrases, 124 tokens) : lecture fluide et enchaînée dès la première phrase ; trace `[Perf]` initiale (`total=37615.9ms`, `tts=24226.0ms`) ayant mis en évidence que `llm_ms` incluait `speaker.finish()`, corrigé ensuite en soustrayant `streamed_tts_ms` de `llm_ms`.
+        *Reste à faire :* tester une interruption en cours de lecture si souhaité, puis engager la **Phase 3b** (migration STT).
      - **3b — Lot 3 : Migration STT vers NVIDIA Parakeet TDT 0.6B v3 (ONNX `int8` CPU)** ([speech_to_text.py](src/jarvis/voice/speech_to_text.py), [prepare_models.py](src/jarvis/prepare_models.py), [config.py](src/jarvis/config.py)) :
        remplacer `faster-whisper` `small` par un runtime ONNX léger compatible Python 3.14,
        en conservant le mode 100 % hors ligne, le déchargement après 60 s d'inactivité et en

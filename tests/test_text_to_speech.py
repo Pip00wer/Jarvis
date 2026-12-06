@@ -348,3 +348,98 @@ class TextToSpeechTests(TestCase):
             self.assertFalse(tts.play_timer_sound())
         self.assertIn("audio busy", output.getvalue())
         self.assertIsNone(tts._timer_sound)
+
+    def test_iter_complete_sentences_preserves_abbreviations_and_decimals(self):
+        text = "M. Dupont mesure 1.75 m. Voici le résultat ! Et ensuite ?\nNouvelle ligne."
+        sentences, rest = tts.iter_complete_sentences(text)
+        self.assertEqual(
+            sentences,
+            [
+                "M. Dupont mesure 1.75 m.",
+                "Voici le résultat !",
+                "Et ensuite ?",
+            ],
+        )
+        self.assertEqual(rest, "Nouvelle ligne.")
+
+        sentences, rest = tts.iter_complete_sentences("Dr. Martin arrive")
+        self.assertEqual(sentences, [])
+        self.assertEqual(rest, "Dr. Martin arrive")
+
+    def test_streaming_speaker_synthesizes_and_plays_multiple_sentences(self):
+        spoken_texts = []
+        loaded_wavs = []
+
+        def synth(text, output):
+            spoken_texts.append(text)
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(22050)
+            output.writeframes(b"\0\0" * 2205)
+
+        def load(source, format_hint):
+            self.assertIsInstance(source, BytesIO)
+            self.assertEqual(format_hint, "wav")
+            loaded_wavs.append(source.read())
+
+        self.voice.synthesize_wav.side_effect = synth
+        tts.pygame.mixer.music.load.side_effect = load
+        tts.pygame.mixer.get_init.side_effect = [None, (44100, -16, 2), (44100, -16, 2)]
+
+        speaker = tts.StreamingSpeaker()
+        speaker.push("   ")
+        speaker.push("...")
+        speaker.push("Première phrase.")
+        speaker.push("Deuxième phrase.")
+        self.assertTrue(speaker.finish())
+        self.assertEqual(spoken_texts, ["Première phrase.", "Deuxième phrase."])
+        self.assertEqual(len(loaded_wavs), 2)
+        tts.pygame.mixer.init.assert_called_once()
+        tts.pygame.mixer.music.stop.assert_called()
+        tts.pygame.mixer.music.unload.assert_called()
+
+    def test_streaming_speaker_recovers_from_playback_error(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        tts.pygame.mixer.music.play.side_effect = [tts.pygame.error("device lost"), None]
+
+        speaker = tts.StreamingSpeaker()
+        speaker.push("Bonjour.")
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertTrue(speaker.finish())
+        self.assertIn("tentative de réinitialisation", output.getvalue())
+        self.assertEqual(tts.pygame.mixer.music.play.call_count, 2)
+
+    def test_streaming_speaker_reports_synthesis_error_and_stops(self):
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+        self.voice.synthesize_wav.side_effect = RuntimeError("piper crash")
+
+        speaker = tts.StreamingSpeaker()
+        speaker.push("Bonjour.")
+        speaker.push("Suite.")
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(speaker.finish())
+        self.assertIn("piper crash", output.getvalue())
+        tts.pygame.mixer.music.play.assert_not_called()
+
+    def test_streaming_speaker_respects_stop_event_and_abort(self):
+        import threading
+
+        stop_event = threading.Event()
+        tts.pygame.mixer.get_init.return_value = (44100, -16, 2)
+
+        def busy_then_stop():
+            stop_event.set()
+            return True
+
+        tts.pygame.mixer.music.get_busy.side_effect = busy_then_stop
+        speaker = tts.StreamingSpeaker(stop_event=stop_event)
+        speaker.push("Première phrase.")
+        speaker.push("Deuxième phrase.")
+        self.assertTrue(speaker.finish())
+
+        speaker2 = tts.StreamingSpeaker()
+        speaker2.push("En cours.")
+        speaker2.abort()
+        self.assertTrue(speaker2.finish())

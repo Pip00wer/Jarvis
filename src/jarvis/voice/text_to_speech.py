@@ -1,5 +1,7 @@
 from io import BytesIO
 import math
+import queue
+import re
 import threading
 import wave
 
@@ -19,9 +21,14 @@ from jarvis.voice import INFERENCE_ERRORS
 
 
 _voice: PiperVoice | None = None
+_voice_lock = threading.Lock()
 _wake_sound: pygame.mixer.Sound | None = None
 _timer_sound: pygame.mixer.Sound | None = None
 _WAKE_CHIME_RATE = 22050
+_ABBREVIATION_RE = re.compile(
+    r"(?:\b(?:M|Mme|Mlle|Dr|Prof|St|Ste|etc|ex|cf|vol|env|approx)|(?:^|\s)[A-ZÀ-ÖØ-Þ])\.$"
+)
+_SENTENCE_END_RE = re.compile(r"(?:[.!?…]+\s+|\n+)")
 
 
 class TextToSpeechError(RuntimeError):
@@ -171,11 +178,11 @@ def play_timer_sound(stop_event: threading.Event | None = None) -> bool:
 def _get_voice() -> PiperVoice:
     global _voice
 
-    if _voice is None:
-        require_files((PIPER_MODEL, PIPER_CONFIG))
-        _voice = PiperVoice.load(PIPER_MODEL, config_path=PIPER_CONFIG, use_cuda=False)
-
-    return _voice
+    with _voice_lock:
+        if _voice is None:
+            require_files((PIPER_MODEL, PIPER_CONFIG))
+            _voice = PiperVoice.load(PIPER_MODEL, config_path=PIPER_CONFIG, use_cuda=False)
+        return _voice
 
 
 def initialize() -> None:
@@ -212,6 +219,237 @@ def _play_wav(audio: BytesIO, stop_event: threading.Event | None) -> None:
         clock.tick(20)
 
 
+def _synthesize_to_wav(text: str) -> BytesIO:
+    """Synthétise un texte en flux WAV en mémoire (l'appelant doit fermer le BytesIO)."""
+    audio = BytesIO()
+    try:
+        with _voice_lock:
+            voice = _get_voice() if _voice is None else _voice
+            with wave.open(audio, "wb") as wav_file:
+                # Un en-tête valide évite de masquer une erreur d'inférence à la fermeture.
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(voice.config.sample_rate)
+                voice.synthesize_wav(text, wav_file)
+        audio.seek(0)
+        with wave.open(audio, "rb") as wav_file:
+            if wav_file.getnframes() == 0:
+                raise TextToSpeechError("La synthèse n'a produit aucun échantillon audio.")
+        audio.seek(0)
+        return audio
+    except BaseException:
+        audio.close()
+        raise
+
+
+def _play_audio_with_recovery(
+    audio: BytesIO, stop_event: threading.Event | None
+) -> None:
+    try:
+        _play_wav(audio, stop_event)
+    except pygame.error as playback_error:
+        if stop_event is not None and stop_event.is_set():
+            return
+        print(
+            f"Sortie audio interrompue ({playback_error}) ; "
+            "tentative de réinitialisation..."
+        )
+        reinitialize()
+        if stop_event is not None and stop_event.is_set():
+            return
+        _play_wav(audio, stop_event)
+
+
+def iter_complete_sentences(buffer: str) -> tuple[list[str], str]:
+    """Extrait les phrases complètes d'un tampon textuel et retourne (phrases, reste)."""
+    sentences: list[str] = []
+    start = 0
+    for match in _SENTENCE_END_RE.finditer(buffer):
+        end = match.end()
+        candidate = buffer[start:end].strip()
+        if not candidate:
+            start = end
+            continue
+        if match.group().startswith(".") and _ABBREVIATION_RE.search(candidate):
+            continue
+        sentences.append(candidate)
+        start = end
+    return sentences, buffer[start:]
+
+
+class StreamingSpeaker:
+    """Pipeline asynchrone en mémoire : synthétise la phrase N+1 pendant la lecture de N."""
+
+    def __init__(self, stop_event: threading.Event | None = None) -> None:
+        self._external_stop = stop_event
+        self._abort_event = threading.Event()
+        self._sentence_queue: queue.Queue[str | None] = queue.Queue()
+        self._audio_queue: queue.Queue[BytesIO | None] = queue.Queue(maxsize=2)
+        self._synth_thread: threading.Thread | None = None
+        self._play_thread: threading.Thread | None = None
+        self._started = False
+        self._finished = False
+        self._error: Exception | None = None
+        self._error_lock = threading.Lock()
+
+    def _should_stop(self) -> bool:
+        return self._abort_event.is_set() or (
+            self._external_stop is not None and self._external_stop.is_set()
+        )
+
+    def _record_error(self, error: Exception, prefix: str) -> None:
+        with self._error_lock:
+            if self._error is None:
+                self._error = error
+                print(f"{prefix} : {error}")
+        self._abort_event.set()
+
+    def start(self) -> None:
+        if self._started or self._finished:
+            return
+        initialize()
+        self._started = True
+        self._synth_thread = threading.Thread(
+            target=self._synth_worker, name="jarvis-tts-synth", daemon=True,
+        )
+        self._play_thread = threading.Thread(
+            target=self._play_worker, name="jarvis-tts-play", daemon=True,
+        )
+        self._synth_thread.start()
+        self._play_thread.start()
+
+    def push(self, text: str) -> None:
+        clean = text.strip()
+        if not clean or not any(ch.isalnum() for ch in clean):
+            return
+        if self._finished or self._should_stop() or self._error is not None:
+            return
+        if not self._started:
+            try:
+                self.start()
+            except (OSError, ValueError, KeyError, RuntimeError, wave.Error,
+                    pygame.error, *INFERENCE_ERRORS) as error:
+                self._record_error(error, "Erreur TTS locale")
+                return
+        self._sentence_queue.put(clean)
+
+    def _put_audio_sentinel(self) -> None:
+        while True:
+            try:
+                self._audio_queue.put(None, timeout=0.05)
+                return
+            except queue.Full:
+                if self._should_stop():
+                    self._drain_audio_queue()
+                    try:
+                        self._audio_queue.put_nowait(None)
+                    except queue.Full:
+                        pass
+                    return
+
+    def _drain_audio_queue(self) -> None:
+        while True:
+            try:
+                item = self._audio_queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is not None:
+                item.close()
+
+    def _drain_sentence_queue(self) -> None:
+        while True:
+            try:
+                self._sentence_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def _synth_worker(self) -> None:
+        try:
+            while True:
+                if self._should_stop():
+                    self._drain_sentence_queue()
+                    break
+                try:
+                    sentence = self._sentence_queue.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if sentence is None:
+                    break
+                try:
+                    audio = _synthesize_to_wav(sentence)
+                except (OSError, ValueError, KeyError, RuntimeError, wave.Error,
+                        *INFERENCE_ERRORS) as error:
+                    self._record_error(error, "Erreur TTS locale")
+                    break
+                while True:
+                    if self._should_stop():
+                        audio.close()
+                        self._drain_sentence_queue()
+                        return
+                    try:
+                        self._audio_queue.put(audio, timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+        finally:
+            self._put_audio_sentinel()
+
+    def _play_worker(self) -> None:
+        cleanup_failed = False
+        try:
+            while True:
+                item = self._audio_queue.get()
+                if item is None:
+                    break
+                try:
+                    if self._should_stop():
+                        continue
+                    _play_audio_with_recovery(item, self._external_stop)
+                except (OSError, ValueError, RuntimeError, wave.Error,
+                        pygame.error, *INFERENCE_ERRORS) as error:
+                    self._record_error(error, "Erreur TTS locale")
+                finally:
+                    item.close()
+        finally:
+            self._drain_audio_queue()
+            if pygame.mixer.get_init() is not None:
+                try:
+                    pygame.mixer.music.stop()
+                    pygame.mixer.music.unload()
+                except pygame.error as error:
+                    print(f"Erreur de nettoyage audio : {error}")
+                    cleanup_failed = True
+            if cleanup_failed:
+                with self._error_lock:
+                    if self._error is None:
+                        self._error = TextToSpeechError("Erreur de nettoyage audio.")
+
+    def finish(self) -> bool:
+        if self._finished:
+            return self._error is None
+        self._finished = True
+        if not self._started:
+            return self._error is None
+        self._sentence_queue.put(None)
+        if self._synth_thread is not None:
+            self._synth_thread.join()
+        if self._play_thread is not None:
+            self._play_thread.join()
+        return self._error is None
+
+    def abort(self) -> None:
+        self._abort_event.set()
+        self._finished = True
+        self._drain_sentence_queue()
+        if self._started:
+            self._sentence_queue.put(None)
+            self._drain_audio_queue()
+            if self._synth_thread is not None:
+                self._synth_thread.join()
+            if self._play_thread is not None:
+                self._play_thread.join()
+
+
 def speak(text: str, stop_event: threading.Event | None = None) -> bool:
     if not text.strip():
         print("Erreur TTS : texte vide.")
@@ -220,46 +458,26 @@ def speak(text: str, stop_event: threading.Event | None = None) -> bool:
         return True
 
     succeeded = False
-    with BytesIO() as audio:
-        try:
-            initialize()
-            voice = _get_voice()
-            with wave.open(audio, "wb") as wav_file:
-                # Un en-tête valide évite de masquer une erreur d'inférence à la fermeture.
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
-                wav_file.setframerate(voice.config.sample_rate)
-                voice.synthesize_wav(text, wav_file)
-            if stop_event is not None and stop_event.is_set():
-                return True
-            audio.seek(0)
-            with wave.open(audio, "rb") as wav_file:
-                if wav_file.getnframes() == 0:
-                    raise TextToSpeechError("La synthèse n'a produit aucun échantillon audio.")
+    audio: BytesIO | None = None
+    try:
+        initialize()
+        audio = _synthesize_to_wav(text)
+        if stop_event is not None and stop_event.is_set():
+            return True
+        _play_audio_with_recovery(audio, stop_event)
+        succeeded = True
+    except (OSError, ValueError, KeyError, RuntimeError, wave.Error,
+            pygame.error, *INFERENCE_ERRORS) as error:
+        print(f"Erreur TTS locale : {error}")
+    finally:
+        if audio is not None:
+            audio.close()
+        if pygame.mixer.get_init() is not None:
             try:
-                _play_wav(audio, stop_event)
-            except pygame.error as playback_error:
-                if stop_event is not None and stop_event.is_set():
-                    return True
-                print(
-                    f"Sortie audio interrompue ({playback_error}) ; "
-                    "tentative de réinitialisation..."
-                )
-                reinitialize()
-                if stop_event is not None and stop_event.is_set():
-                    return True
-                _play_wav(audio, stop_event)
-            succeeded = True
-        except (OSError, ValueError, KeyError, RuntimeError, wave.Error,
-                pygame.error, *INFERENCE_ERRORS) as error:
-            print(f"Erreur TTS locale : {error}")
-        finally:
-            if pygame.mixer.get_init() is not None:
-                try:
-                    pygame.mixer.music.stop()
-                    pygame.mixer.music.unload()
-                except pygame.error as error:
-                    print(f"Erreur de nettoyage audio : {error}")
-                    succeeded = False
+                pygame.mixer.music.stop()
+                pygame.mixer.music.unload()
+            except pygame.error as error:
+                print(f"Erreur de nettoyage audio : {error}")
+                succeeded = False
 
     return succeeded

@@ -1653,3 +1653,128 @@ class MainTimerTests(TestCase):
         self.assertEqual(entries[1].prompt_eval_count, 2240)
         self.assertEqual(entries[1].eval_count, 18)
         self.assertEqual(entries[2].route, "exit")
+
+    def test_streaming_chat_pushes_sentences_as_chunks_arrive(self):
+        main_module.metrics.turn_metrics.clear()
+        main_module.stt.audio_transcription.side_effect = [
+            "Explique-moi le ciel",
+            "exit",
+        ]
+        chunks = [
+            SimpleNamespace(message=SimpleNamespace(content="Le ciel est ", tool_calls=None)),
+            SimpleNamespace(message=SimpleNamespace(content="bleu. ", tool_calls=None)),
+            SimpleNamespace(message=SimpleNamespace(content="C'est joli ?", tool_calls=None)),
+            SimpleNamespace(
+                message=SimpleNamespace(content="", tool_calls=None),
+                prompt_eval_count=1200,
+                eval_count=25,
+            ),
+        ]
+        self.client.chat.return_value = iter(chunks)
+
+        pushed: list[str] = []
+        speaker = Mock()
+        speaker.push.side_effect = pushed.append
+        speaker.finish.return_value = True
+
+        with (
+            patch.object(main_module.wake_word, "record_command", return_value="audio"),
+            patch.object(main_module.fast_path, "match_fast_path", return_value=None),
+            patch.object(main_module.tts, "StreamingSpeaker", return_value=speaker),
+            patch.object(main_module.stt, "record_audio", return_value="audio") as follow_up,
+        ):
+            self.assertEqual(main_module.main(), 0)
+
+        self.assertTrue(self.client.chat.call_args.kwargs.get("stream"))
+        self.assertEqual(pushed, ["Le ciel est bleu.", "C'est joli ?"])
+        speaker.finish.assert_called_once_with()
+        follow_up.assert_called_once_with()
+        entries = main_module.metrics.turn_metrics.recent()
+        self.assertEqual([entry.route for entry in entries], ["llm", "exit"])
+        self.assertEqual(entries[0].prompt_eval_count, 1200)
+        self.assertEqual(entries[0].eval_count, 25)
+
+    def test_streaming_chat_with_tool_call_does_not_stream_tts(self):
+        main_module.stt.audio_transcription.side_effect = [
+            "Quelle heure est-il ?",
+            "exit",
+        ]
+        tool_call = main_module.ollama.Message.ToolCall(
+            function=main_module.ollama.Message.ToolCall.Function(
+                name="get_current_time",
+                arguments={},
+            ),
+        )
+        first_stream = iter([
+            SimpleNamespace(
+                message=SimpleNamespace(content="", tool_calls=[tool_call]),
+                prompt_eval_count=100,
+                eval_count=10,
+            ),
+        ])
+        second_stream = iter([
+            SimpleNamespace(message=SimpleNamespace(content="Il est 15 heures. ", tool_calls=None)),
+            SimpleNamespace(
+                message=SimpleNamespace(content="Bonne journée.", tool_calls=None),
+                prompt_eval_count=120,
+                eval_count=12,
+            ),
+        ])
+        self.client.chat.side_effect = [first_stream, second_stream]
+
+        pushed: list[str] = []
+        speaker_tool = Mock()
+        speaker_answer = Mock()
+        speaker_answer.push.side_effect = pushed.append
+        speaker_answer.finish.return_value = True
+
+        with (
+            patch.object(main_module.wake_word, "record_command", return_value="audio"),
+            patch.object(main_module.fast_path, "match_fast_path", return_value=None),
+            patch.dict(
+                main_module.available_functions,
+                {"get_current_time": Mock(return_value="15:00")},
+            ),
+            patch.object(
+                main_module.tts,
+                "StreamingSpeaker",
+                side_effect=[speaker_tool, speaker_answer],
+            ),
+        ):
+            self.assertEqual(main_module.main(), 0)
+
+        speaker_tool.push.assert_not_called()
+        speaker_tool.finish.assert_not_called()
+        self.assertEqual(pushed, ["Il est 15 heures.", "Bonne journée."])
+        speaker_answer.finish.assert_called_once_with()
+
+    def test_streaming_chat_empty_falls_back_to_error_message(self):
+        main_module.stt.audio_transcription.side_effect = ["Bonjour", "exit"]
+        self.client.chat.return_value = iter([
+            SimpleNamespace(message=SimpleNamespace(content="   ", tool_calls=None)),
+        ])
+        speaker = Mock()
+        with (
+            patch.object(main_module.wake_word, "record_command", return_value="audio"),
+            patch.object(main_module.fast_path, "match_fast_path", return_value=None),
+            patch.object(main_module.tts, "StreamingSpeaker", return_value=speaker),
+        ):
+            self.assertEqual(main_module.main(), 0)
+
+        speaker.abort.assert_called_once_with()
+        spoken = [call.args[0] for call in main_module.tts.speak.call_args_list]
+        self.assertTrue(any("aucune réponse exploitable" in text for text in spoken))
+
+    def test_streaming_chat_tts_failure_raises_error(self):
+        main_module.stt.audio_transcription.side_effect = ["Bonjour"]
+        self.client.chat.return_value = iter([
+            SimpleNamespace(message=SimpleNamespace(content="Première phrase. ", tool_calls=None)),
+        ])
+        speaker = Mock()
+        speaker.finish.return_value = False
+        with (
+            patch.object(main_module.wake_word, "record_command", return_value="audio"),
+            patch.object(main_module.fast_path, "match_fast_path", return_value=None),
+            patch.object(main_module.tts, "StreamingSpeaker", return_value=speaker),
+        ):
+            self.assertEqual(main_module.main(), 1)
