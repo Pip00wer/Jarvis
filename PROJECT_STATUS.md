@@ -2045,10 +2045,20 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
      - **Suppression hybride du wake word en capture post-réveil (implémenté le 6 décembre 2026)** ([wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [test_continuous_capture.py](tests/test_continuous_capture.py), [test_speech_to_text.py](tests/test_speech_to_text.py)) :
        - `COMMAND_PRE_BUFFER_SECONDS` réduit de `3` à `0.4` s (20 trames de 20 ms) et ajout de `POST_WAKE_PAUSE_DROP_FRAMES = 3` (60 ms) dans `record_command()` : si l'utilisateur fait une pause après le réveil, le pré-buffer est purgé pour ne plus envoyer le wake word au STT (Parakeet ou Whisper) ; s'il enchaîne sans pause, les 0,4 s sont conservés pour ne pas couper la première syllabe.
        - `initial_prompt` du repli Whisper ajusté à `"Jarvis. Salut Jarvis."` dans [speech_to_text.py](src/jarvis/voice/speech_to_text.py).
-       *Reste à faire :* validation manuelle au microphone (`.\launch_jarvis.cmd --console`) avec Parakeet après cette suppression hybride du wake word, puis engager la **Phase 4** (allègement LLM).
-   - **Phase 4 — Lot 4 (suite) : Allègement LLM (non implémenté)** ([benchmark_models.py](src/jarvis/benchmark_models.py), [main.py](src/jarvis/main.py)) :
-     comparer des modèles locaux 3B–4B face à `qwen3:8b` sur RTX 3080 (cible ~3 Go VRAM, latence et
-     fiabilité du tool-calling) avant toute bascule du modèle par défaut.
+       *Essai réel au microphone rapporté par l'utilisateur le 6 décembre 2026 (`--console`, après fusion PR #34) :*
+       - `Capture post-réveil : 1.74s audio (mur 1.77s, parole=0.24s, arrêt=silence_court)` sur « Quelle heure est-il? » — transcription propre sans résidu du mot d'activation, `fast_path` déclenché du premier coup, `stt=145.4ms`, `llm=0.0ms`, `tts=1852.5ms`, `total=2029.8ms`.
+       *Reste à faire :* engager la **Phase 5** (API locale `127.0.0.1` et GUI compagnon).
+   - **Phase 4 — Lot 4 (suite) : Allègement LLM (comparatif exécuté le 6 décembre 2026 ; `qwen3:8b` conservé par défaut)** ([benchmark_models.py](src/jarvis/benchmark_models.py), [test_benchmark_models.py](tests/test_benchmark_models.py), [main.py](src/jarvis/main.py)) :
+     extension de `benchmark_models.py` de 18 à 29 cas couvrant désormais les **8 outils** exposés (`manage_tasks`, `control_volume`, `control_app_volume`, `control_playback` et `manage_timer` en plus des outils initiaux et cas négatifs), avec relevé des tokens (`prompt_eval_count`, `eval_count`), du débit médian (`tok/s`) et de l'empreinte VRAM/RAM via `/api/ps` sur Ollama local, ainsi que resynchronisation documentaire ([AGENTS.md](AGENTS.md), [docs/agent-workflow.md](docs/agent-workflow.md), [README.md](README.md)).
+     *Vérifications exécutées sous Windows (CPython 3.14.5, le 6 décembre 2026) :*
+     - `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` : **380 tests découverts, 356 réussis, 24 intégrations ignorées** en 5,449 s (mocks uniquement, aucun `ResourceWarning`).
+     - `uv run --offline --no-sync python -m compileall -q src tests` et `git diff --check` : réussis.
+     - *Comparatif réel sur Ollama / RTX 3080 (`uv run --offline --no-sync python -m jarvis.benchmark_models --models ... --repeats 2`, 58 essais par modèle) :*
+       - `qwen3:8b` : **58/58 routage, 58/58 arguments**, médiane **`0.28s`** (`97.3 tok/s`), **`5.88 Go` VRAM**.
+       - `qwen3:4b` : 52/58 routage, 52/58 arguments, médiane `3.49s` (`100.3 tok/s`, `3.61 Go` VRAM) — réflexion résiduelle dans `content` saturant les 512 tokens.
+       - `qwen3:4b-instruct` : 56/58 routage, 44/58 arguments, médiane `0.30s` (`141.2 tok/s`, `3.61 Go` VRAM) — remplissage d'arguments hors-sujet (`value=0` sur `mute`, `selector="1"` sur `add`, etc.).
+       - `ministral-3:3b` : 38/58 routage, 36/58 arguments, médiane `0.20s` (`165.8 tok/s`, `3.03 Go` VRAM) — hallucinations de réponses sans appel d'outil.
+     *Décision :* **`qwen3:8b` conservé par défaut** (100 % fiable, déjà à `0.28s` médian, déchargé après 60 s d'inactivité et contourné à 0 Go VRAM par le `fast_path` pour les commandes courantes). Les 3 modèles de test ont été supprimés d'Ollama.
    - **Phase 5 — API locale `127.0.0.1` et GUI compagnon découplée (non implémenté)** ([runtime.py](src/jarvis/runtime.py), [tray.py](src/jarvis/tray.py)) :
      une fois le pipeline vocal stabilisé, exposer une **API locale (`127.0.0.1`)** sur les métriques
      posées en Phase 1 (historique glissant en mémoire, statut chargé/déchargé de Whisper et d'Ollama
