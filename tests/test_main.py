@@ -44,7 +44,7 @@ class MainWakeWordTests(TestCase):
             lambda text: events.append(("speak", text)) or True
         )
         main_module.stt.record_audio.side_effect = (
-            lambda: events.append("record") or "audio"
+            lambda **_kwargs: events.append("record") or "audio"
         )
         main_module.stt.audio_transcription.side_effect = ["Bonjour", "exit"]
         self.client.chat.return_value = self.response()
@@ -604,10 +604,13 @@ class ConfirmationTests(TestCase):
             with (
                 self.subTest(text=text),
                 patch.object(main_module, "_say") as say,
-                patch.object(main_module.stt, "record_audio", return_value="audio"),
+                patch.object(main_module.stt, "record_audio", return_value="audio") as record,
                 patch.object(main_module.stt, "audio_transcription", return_value=text),
             ):
                 self.assertEqual(main_module._confirm_application("Test"), accepted)
+                record.assert_called_once_with(
+                    silence_duration=main_module.stt.CONFIRM_SILENCE_DURATION,
+                )
                 say.assert_called_once_with(
                     "Voulez-vous ouvrir Test ?"
                 )

@@ -78,9 +78,49 @@ class ContinuousCaptureTests(TestCase):
         stream = self.stream([1] * 12 + [0] * 100 + [2] * 100 + [0] * 75)
         self.speech.side_effect = [False] * 100 + [True] * 100 + [False] * 75
         result = wake_word.record_command()
-        self.assertEqual(stream.read_count, 287)
-        self.assertEqual(result.size, 287 * stt.CHUNK)
+        self.assertEqual(stream.read_count, 252)
+        self.assertEqual(result.size, 252 * stt.CHUNK)
         np.testing.assert_array_equal(result[112 * stt.CHUNK:212 * stt.CHUNK], 2 / 32768)
+
+    def test_chained_command_stops_on_short_silence_before_grace_window(self):
+        stream = self.stream([1] * 12 + [2] * 40 + [0] * 75)
+        self.speech.side_effect = [True] * 40 + [False] * 75
+        result = wake_word.record_command()
+        # 12 pré-réveil + 40 parole enchaînée + 40 silence court (0,8 s) < 12 + 150 grâce.
+        self.assertEqual(stream.read_count, 92)
+        self.assertEqual(result.size, 92 * stt.CHUNK)
+        np.testing.assert_array_equal(result[12 * stt.CHUNK:52 * stt.CHUNK], 2 / 32768)
+        self.assertTrue(stream.closed)
+
+    def test_settle_window_ignores_wake_chime_bleed_and_preserves_pause_grace(self):
+        stream = self.stream([1] * 12 + [1] * 7 + [0] * 100 + [2] * 30 + [0] * 60)
+        self.speech.side_effect = [True] * 7 + [False] * 100 + [True] * 30 + [False] * 60
+        result = wake_word.record_command()
+        self.assertEqual(stream.read_count, 189)
+        np.testing.assert_array_equal(result[119 * stt.CHUNK:149 * stt.CHUNK], 2 / 32768)
+        self.assertTrue(stream.closed)
+
+    def test_long_dictation_uses_longer_trailing_silence_threshold(self):
+        stream = self.stream(
+            [1] * 12 + [0] * 7 + [2] * 105 + [0] * 42 + [3] * 20 + [0] * 70
+        )
+        self.speech.side_effect = (
+            [False] * 7 + [True] * 105 + [False] * 42 + [True] * 20 + [False] * 70
+        )
+        result = wake_word.record_command()
+        self.assertEqual(stream.read_count, 236)
+        np.testing.assert_array_equal(result[166 * stt.CHUNK:186 * stt.CHUNK], 3 / 32768)
+        self.assertTrue(stream.closed)
+
+    def test_single_frame_noise_spike_does_not_reset_trailing_silence(self):
+        stream = self.stream([1] * 12 + [0] * 7 + [2] * 20 + [0] * 20 + [9] * 1 + [0] * 50)
+        self.speech.side_effect = (
+            [False] * 7 + [True] * 20 + [False] * 20 + [True] * 1 + [False] * 50
+        )
+        result = wake_word.record_command()
+        self.assertEqual(stream.read_count, 80)
+        self.assertEqual(result.size, 80 * stt.CHUNK)
+        self.assertTrue(stream.closed)
 
     def test_silence_after_wake_word_finishes_after_grace_not_indefinitely(self):
         stream = self.stream([1] * 12 + [0] * 150)

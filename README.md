@@ -591,23 +591,31 @@ Le gain wake word (`WAKE_WORD_GAIN`, `1.0` par défaut, surchargeable via
 `JARVIS_WAKE_WORD_GAIN` entre `1` et `8`) sert uniquement au détecteur ; Whisper
 reçoit toujours l'audio original non amplifié.
 
-Une fenêtre minimale de trois secondes après la détection laisse le temps
-de faire une courte pause avant la demande. Ensuite, 1,5 seconde de silence
-termine la capture ; elle reste limitée à 20 secondes, tampon compris.
-Commencer la demande avant la fin de cette fenêtre, sans attendre une invite.
-Cette fenêtre peut aussi ajouter un délai aux commandes très courtes.
+Une fenêtre de grâce de trois secondes après la détection laisse le temps de
+faire une courte pause avant de commencer à parler (et referme le micro au bout
+de 3 s si seul le réveil a été prononcé). Dès que la parole de la demande est
+confirmée après un bref établissement de 140 ms (isolant le carillon et la fin
+du mot d'activation), la fin de phrase devient adaptative sans attendre ces
+3 secondes : **0,8 seconde** de silence suffit pour une commande courte (`<= 2 s`
+de parole voisée) et **1,0 seconde** au-delà (notes ou dictées longues), avec
+filtrage des micro-bruits isolés de 20 ms. La capture reste limitée à 20 secondes,
+tampon compris.
 
-Whisper transcrit l'ensemble. Le préfixe « Salut Jarvis » ou « Jarvis » est retiré uniquement
-en tête du texte, avec les variantes observées « Jarvisse », « Jervis » et
-« Jarvie ». Une transcription contenant seulement ce préfixe revient en veille
-sans appel au modèle. Une variante non reconnue ou des paroles précédant le
-wake word dans le tampon peuvent nécessiter de répéter la demande.
+Whisper transcrit l'ensemble (guidé par `initial_prompt="Salut Jarvis."`). Le
+préfixe « Salut Jarvis » ou « Jarvis » est retiré uniquement en tête du texte
+(y compris en cas de répétition consécutive), avec les variantes phonétiques
+observées « Jarvisse », « Jervis », « Jarvie », « Gervis », « J'ai revis » et
+« Gervais » (suivi d'une ponctuation). Une transcription contenant seulement ce
+préfixe revient en veille sans appel au modèle. Une variante non reconnue ou des
+paroles précédant le wake word dans le tampon peuvent nécessiter de répéter la
+demande.
 
 Quand la réponse de Jarvis se termine par un point d'interrogation, il écoute
 une seule fois la réponse, sans nouveau mot d'activation : attente de parole
-de 10 secondes maximum, arrêt après 1,5 seconde de silence, capture de
-20 secondes maximum. Cette capture et celle des confirmations restent
-distinctes du réveil. Sans parole détectée, il revient silencieusement en veille.
+de 10 secondes maximum, arrêt après **0,9 seconde** de silence (et **0,6 seconde**
+lors d'une confirmation « oui » / « non »), capture de 20 secondes maximum. Cette
+capture et celle des confirmations restent distinctes du réveil. Sans parole
+détectée, il revient silencieusement en veille.
 
 Une capture audio incomplète (débordement du tampon) est signalée et la commande
 peut être répétée. Les commandes de sortie ne sont reconnues que lorsqu'elles
@@ -715,6 +723,13 @@ avant de modifier le seuil, la patience ou le gain en production. Un faible
 score peut aussi refléter les limites du modèle wake word personnalisé.
 La durée est bornée à 300 secondes (hors chargement du modèle et lecture audio
 éventuellement bloquée par le pilote). `Ctrl+C` ferme le flux.
+
+En exécution normale, chaque tour affiche également une ligne `[Perf]` (visible
+dans la console et dans le journal en mémoire de la barre système, bornée aux
+200 derniers tours dans [metrics.py](src/jarvis/metrics.py) sans conserver
+aucune transcription ni écrire sur disque) détaillant la route (`fast_path`,
+`llm`, `exit`, `error`), les durées `capture` / `stt` / `llm` / `tool` / `tts`
+et les tokens consommés.
 
 ### Comparer les modèles de compréhension
 

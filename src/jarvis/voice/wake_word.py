@@ -27,6 +27,10 @@ RELEASE_THRESHOLD = 0.3
 RELEASE_FRAMES = 5
 COMMAND_PRE_BUFFER_SECONDS = 3
 COMMAND_PAUSE_SECONDS = 3
+POST_WAKE_SETTLE_SECONDS = 0.14
+COMMAND_SHORT_SILENCE_SECONDS = 0.8
+COMMAND_LONG_SILENCE_SECONDS = 1.0
+COMMAND_LONG_SPEECH_SECONDS = 2.0
 
 
 # ============================================================
@@ -146,12 +150,24 @@ def record_command(
     model = _get_model()
     pre_frames = int(COMMAND_PRE_BUFFER_SECONDS * RATE / stt.CHUNK)
     grace_frames = int(COMMAND_PAUSE_SECONDS * RATE / stt.CHUNK)
+    settle_frames = int(round(POST_WAKE_SETTLE_SECONDS * RATE / stt.CHUNK))
+    short_silence_frames = max(1, int(round(COMMAND_SHORT_SILENCE_SECONDS * RATE / stt.CHUNK)))
+    long_silence_frames = max(
+        short_silence_frames,
+        int(round(COMMAND_LONG_SILENCE_SECONDS * RATE / stt.CHUNK)),
+    )
+    long_speech_frames = int(round(COMMAND_LONG_SPEECH_SECONDS * RATE / stt.CHUNK))
     pre_buffer = deque(maxlen=pre_frames)
     model_frames = []
     frames = []
     detected = False
     wake_at: float | None = None
-    after_wake = silence_frames = 0
+    after_wake = 0
+    idle_silence_frames = 0
+    post_wake_speech_streak = 0
+    command_started = False
+    stop_reason = "inconnu"
+    tracker = va.SilenceTracker()
     print('\n🎙️ En attente de "Jarvis" ou "Salut Jarvis" suivi de votre demande...')
     with sd.InputStream(
         samplerate=RATE, channels=1, dtype="int16", blocksize=stt.CHUNK,
@@ -198,19 +214,57 @@ def record_command(
 
             frames.append(audio)
             after_wake += 1
-            if va.is_speech(audio.tobytes(), RATE):
-                silence_frames = 0
+            speech_detected = va.is_speech(audio.tobytes(), RATE)
+            if after_wake <= settle_frames:
+                if speech_detected:
+                    idle_silence_frames = 0
+                else:
+                    idle_silence_frames += 1
+            elif not command_started:
+                if speech_detected:
+                    post_wake_speech_streak += 1
+                    idle_silence_frames = 0
+                    if post_wake_speech_streak >= va.START_SPEECH_FRAMES:
+                        command_started = True
+                        tracker.speech_frames = post_wake_speech_streak
+                        tracker.speech_streak = post_wake_speech_streak
+                        tracker.silence_frames = 0
+                else:
+                    post_wake_speech_streak = 0
+                    idle_silence_frames += 1
             else:
-                silence_frames += 1
+                tracker.update(speech_detected)
             if len(frames) >= stt.MAX_RECORDING_FRAMES:
+                stop_reason = "max"
                 print("Durée maximale d'enregistrement atteinte.")
                 break
-            if after_wake >= grace_frames and silence_frames >= stt.SILENCE_FRAMES:
+            if command_started:
+                target_silence_frames = (
+                    long_silence_frames
+                    if tracker.speech_frames > long_speech_frames
+                    else short_silence_frames
+                )
+                if tracker.silence_frames >= target_silence_frames:
+                    stop_reason = (
+                        "silence_long"
+                        if tracker.speech_frames > long_speech_frames
+                        else "silence_court"
+                    )
+                    break
+            elif after_wake >= grace_frames and idle_silence_frames >= short_silence_frames:
+                stop_reason = "grace"
                 break
     if wake_at is not None:
         duration_ms = round(max(0.0, (time.perf_counter() - wake_at) * 1000.0), 1)
         with _capture_lock:
             _last_capture_ms = duration_ms
+        post_wake_audio_s = after_wake * stt.CHUNK / RATE
+        speech_s = tracker.speech_frames * stt.CHUNK / RATE
+        print(
+            f"Capture post-réveil : {post_wake_audio_s:.2f}s audio "
+            f"(mur {duration_ms / 1000.0:.2f}s, parole={speech_s:.2f}s, "
+            f"arrêt={stop_reason})"
+        )
     return np.concatenate(frames).reshape(-1).astype(np.float32) / 32768.0
 
 
