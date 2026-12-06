@@ -16,8 +16,9 @@ RATE = 16000
 CHUNK = 320  # 20 ms
 
 # Temps de silence avant d'arrêter
-SILENCE_DURATION = 1.5
-SILENCE_FRAMES = int(SILENCE_DURATION / 0.02)
+SILENCE_DURATION = 0.9
+SILENCE_FRAMES = int(round(SILENCE_DURATION / 0.02))
+CONFIRM_SILENCE_DURATION = 0.6
 
 # Audio conservé AVANT la détection de parole
 PRE_BUFFER_DURATION = 0.5
@@ -25,7 +26,7 @@ PRE_BUFFER_FRAMES = int(PRE_BUFFER_DURATION / 0.02)
 
 # Nombre de frames consécutives nécessaires
 # pour confirmer que quelqu'un parle
-START_SPEECH_FRAMES = 3
+START_SPEECH_FRAMES = va.START_SPEECH_FRAMES
 
 MAX_WAIT_FOR_SPEECH = 10.0
 MAX_WAIT_FOR_SPEECH_FRAMES = int(MAX_WAIT_FOR_SPEECH / 0.02)
@@ -113,14 +114,29 @@ def preload() -> None:
     threading.Thread(target=load, daemon=True).start()
 
 
-def record_audio(stop_event: threading.Event | None = None) -> NDArray[np.float32] | None:
+def record_audio(
+    stop_event: threading.Event | None = None,
+    silence_duration: float | None = None,
+) -> NDArray[np.float32] | None:
+    if silence_duration is not None and (
+        isinstance(silence_duration, bool)
+        or not isinstance(silence_duration, (int, float))
+        or not np.isfinite(silence_duration)
+        or silence_duration <= 0
+    ):
+        raise ValueError("silence_duration doit être un nombre strictement positif.")
     if stop_event is not None and stop_event.is_set():
         return None
+    target_silence_frames = (
+        SILENCE_FRAMES
+        if silence_duration is None
+        else max(1, int(round(silence_duration / (CHUNK / RATE))))
+    )
     frames = []
     pre_buffer = deque(maxlen=PRE_BUFFER_FRAMES)
     recording = False
     speech_frames = 0
-    silence_frames = 0
+    tracker = va.SilenceTracker()
     wait_frames = 0
     recording_frames = 0
 
@@ -189,7 +205,9 @@ def record_audio(stop_event: threading.Event | None = None) -> NDArray[np.float3
                     recording_frames = len(frames)
 
                     # Le compteur de silence repart de zéro
-                    silence_frames = 0
+                    tracker = va.SilenceTracker()
+                    tracker.speech_frames = speech_frames
+                    tracker.speech_streak = speech_frames
                 elif wait_frames >= MAX_WAIT_FOR_SPEECH_FRAMES:
                     print("Aucune parole détectée avant le délai maximal.")
                     return None
@@ -200,17 +218,12 @@ def record_audio(stop_event: threading.Event | None = None) -> NDArray[np.float3
             else:
                 frames.append(audio)
                 recording_frames += 1
-                if speech_detected:
-                    silence_frames = 0
-                else:
-                    silence_frames += 1
-
-                    if silence_frames >= SILENCE_FRAMES:
-                        print(
-                            "Silence detected, "
-                            "stopping recording."
-                        )
-                        break
+                if tracker.update(speech_detected) >= target_silence_frames:
+                    print(
+                        "Silence detected, "
+                        "stopping recording."
+                    )
+                    break
 
                 if recording_frames >= MAX_RECORDING_FRAMES:
                     print("Durée maximale d'enregistrement atteinte.")

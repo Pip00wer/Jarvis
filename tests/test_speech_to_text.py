@@ -75,6 +75,43 @@ class SpeechToTextTests(TestCase):
         self.assertEqual(result.shape, (stt.CHUNK * 5,))
         self.assertTrue(stream.closed)
 
+    def test_record_audio_respects_custom_silence_duration_and_rejects_invalid_values(self):
+        stream = FakeInputStream([(self.audio_frame(), False) for _ in range(50)])
+        with (
+            patch.object(stt.sd, "InputStream", return_value=stream),
+            patch.object(stt.va, "is_speech", side_effect=[True] * 3 + [False] * 47),
+        ):
+            result = stt.record_audio(silence_duration=stt.CONFIRM_SILENCE_DURATION)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.shape, (stt.CHUNK * 33,))
+        self.assertTrue(stream.closed)
+        for invalid in (0, -0.5, True, float("nan"), float("inf")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                stt.record_audio(silence_duration=invalid)
+
+    def test_silence_tracker_ignores_single_frame_spike_but_resumes_on_sustained_speech(self):
+        stream = FakeInputStream([(self.audio_frame(), False) for _ in range(20)])
+        with (
+            patch.object(stt.sd, "InputStream", return_value=stream),
+            patch.object(
+                stt.va,
+                "is_speech",
+                side_effect=[True] * 3 + [False] * 2 + [True] + [False] * 2 + [True] * 10,
+            ),
+            patch.object(stt, "SILENCE_FRAMES", 4),
+        ):
+            result = stt.record_audio()
+        # 3 démarrage + 2 silence + 1 clic isolé + 2 silence = arrêt à 8 trames.
+        self.assertEqual(result.shape, (stt.CHUNK * 8,))
+        self.assertTrue(stream.closed)
+
+        tracker = stt.va.SilenceTracker()
+        self.assertEqual(tracker.update(False), 1)
+        self.assertEqual(tracker.update(False), 2)
+        self.assertEqual(tracker.update(True), 2)
+        self.assertEqual(tracker.update(True), 0)
+        self.assertEqual(tracker.speech_frames, 2)
+
     def test_loader_uses_local_path_and_offline_flag_and_is_cached(self):
         with (
             patch.object(stt, "model", None),

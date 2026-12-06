@@ -32,9 +32,12 @@ def _confirm_action(prompt: str) -> bool:
     try:
         if controller is not None:
             controller.set_state(TrayState.LISTENING)
-            audio = stt.record_audio(stop_event=controller.stop_event)
+            audio = stt.record_audio(
+                stop_event=controller.stop_event,
+                silence_duration=stt.CONFIRM_SILENCE_DURATION,
+            )
         else:
-            audio = stt.record_audio()
+            audio = stt.record_audio(silence_duration=stt.CONFIRM_SILENCE_DURATION)
         if controller is not None and controller.stop_event.is_set():
             return False
         if audio is None:

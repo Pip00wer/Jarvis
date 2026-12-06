@@ -1,6 +1,6 @@
 # État du projet Jarvis
 
-Dernière mise à jour : **5 décembre 2026** (validations automatiques Windows consignées : **5 décembre 2026** ; retour matériel Windows consigné : **29 novembre 2026**).
+Dernière mise à jour : **6 décembre 2026** (validations automatiques Windows et retour matériel microphone consignés : **6 décembre 2026**).
 
 
 ## Configuration des agents de code — 23 novembre 2026
@@ -73,10 +73,19 @@ implémentés, testés automatiquement avec mocks et sortie virtuelle
 optimisation des tokens prompt/outils et de la gestion mémoire conversationnelle
 (PR #26 : compaction prompt/docstrings et fenêtre à 8 tours ; PR #27 : regroupement
 en 8 outils avec `manage_notes`/`manage_tasks` ramenant le prompt de 3 853 à
-2 238 tokens Qwen3, réserve à 2 560, et ajout d'un fast-path déterministe
-0 token avant Ollama dans `fast_path.py`) implémentée et validée par tests
-unitaires, benchmark `qwen3:8b` (18/18, médiane 0,26 s) et 12 tests
-d'intégration Qwen3 réels (outils simulés, session longue à 2 749 tokens max) ;
+2 238 tokens Qwen3, réserve à 2 560, et fast-path déterministe 0 token avant Ollama
+dans `fast_path.py` ; PR #29 : Lot 2 étendant le fast-path aux minuteurs en lettres /
+libellés / annulation, `control_app_volume`, notes explicites et `open_application`
+confirmé, plus `initial_prompt` Whisper et variantes wake word) implémentée, validée
+par tests unitaires, benchmark `qwen3:8b` (18/18, médiane 0,26 s), 12 tests Qwen3 réels
+et essais vocaux au microphone ;
+instrumentation légère des latences et tokens en mémoire (PR #30 : `metrics.py`,
+trace `[Perf]`) implémentée et validée au micro ;
+capture audio adaptative post-réveil et suivi/confirmation (Phase 2 — Lot 1 :
+fin anticipée `0,8 s` / `1,0 s` après parole confirmée, suivi `0,9 s`, confirmation
+`0,6 s` et filtrage des micro-clics de 20 ms) implémentée, validée par tests
+unitaires, flux synthétique Piper/Whisper hors réseau et essais au microphone
+réel sur commandes courtes, suivis et confirmations (`1,70 s`–`2,26 s` post-réveil) ;
 essai Internet coupé reporté**.
 
 ## Architecture et technologies
@@ -89,14 +98,16 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Responsabilité | Module | Technologie et configuration actuelle |
 |---|---|---|
 | Conversation et orchestration | [main.py](src/jarvis/main.py) | Ollama local, `qwen3:8b`, réflexion désactivée, température zéro, contexte de 8 192 tokens et historique en mémoire borné en taille et en tours |
+| Routage déterministe 0 token | [fast_path.py](src/jarvis/fast_path.py) | Correspondance stricte avant Ollama (heure, multimédia, volume général et par application, minuteurs chiffres/lettres/libellés/annulation, notes rapides, ouverture d'app avec confirmation) |
+| Métriques en mémoire | [metrics.py](src/jarvis/metrics.py) | Tampon borné `O(1)` (`deque(maxlen=200)`), durées par étape et tokens par tour, trace `[Perf]` sans transcription conservée |
 | Lancement pratique Windows et barre système | [launcher.py](src/jarvis/launcher.py), [tray.py](src/jarvis/tray.py), [runtime.py](src/jarvis/runtime.py), [launch_jarvis.cmd](launch_jarvis.cmd) | Vérification locale Ollama + démarrage auto `ollama serve` (10 s max), mode tray Win32 pur (`pywin32`, sans console via `pythonw.exe`, 5 états, pause micro, journal en mémoire, verrou d'instance unique), raccourci Menu Démarrer opt-in |
 | Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
 | Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
-| Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, tampon circulaire de 3 s, même flux micro jusqu'à la fin de la demande |
+| Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, tampon circulaire de 3 s, grâce de 3 s avant parole puis coupure adaptative (0,8 s / 1,0 s) sur le même flux micro |
 | Diagnostic audio | [diagnose_audio.py](src/jarvis/diagnose_audio.py) | Niveaux dBFS, saturation, scores wake word, gain temporaire, aucune sauvegarde audio |
 | Comparatif LLM | [benchmark_models.py](src/jarvis/benchmark_models.py) | Demandes synthétiques, vérification du routage/arguments, aucun outil exécuté |
-| Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; faster-whisper `small`, CPU `int8`, français, `beam_size=5` |
-| Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50 |
+| Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; faster-whisper `small`, CPU `int8`, français, `beam_size=5`, `initial_prompt="Salut Jarvis."` |
+| Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50, `SilenceTracker` anti-clics de 20 ms |
 | Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | Piper 1.8.0 sur CPU, `fr_FR-siwis-medium`, WAV en mémoire et pygame-ce |
 | Outils Windows | [application.py](src/jarvis/tools/application.py) | pywin32/COM, raccourcis du menu Démarrer, `os.startfile` |
 | Volume et multimédia | [media.py](src/jarvis/tools/media.py) | Core Audio Windows général/par application via ctypes/COM, WM_APPCOMMAND via pywin32, sans dépendance supplémentaire |
@@ -122,13 +133,15 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   écrêtage sûr avant conversion PCM, seuil 0,5, `patience=2` ; réarmement après
   cinq scores bruts consécutifs `<=0,3` ; bref carillon non bloquant en mémoire
   (~110 ms, désactivable via `WAKE_SOUND_ENABLED`) à la détection.
-- Demande après réveil : tampon circulaire de 3 secondes, fenêtre minimale
-  de 3 secondes après détection avant arrêt pour silence, puis arrêt après
-  1,5 seconde de silence ; 20 secondes maximum, tampon compris.
+- Demande après réveil : tampon circulaire de 3 secondes, fenêtre d'établissement
+  de 140 ms (isolant le carillon et la fin du mot d'activation), grâce de 3 secondes
+  tant qu'aucune parole post-réveil n'est confirmée, puis arrêt adaptatif après
+  0,8 seconde de silence (`<= 2,0 s` de parole) ou 1,0 seconde (`> 2,0 s`) avec
+  filtrage des clics isolés de 20 ms ; 20 secondes maximum, tampon compris.
 - Confirmations et réponses de suivi : blocs de 20 ms, pré-buffer de 500 ms,
-  confirmation sur trois blocs,
-  arrêt après 1,5 seconde de silence, attente initiale de 10 secondes d'audio,
-  capture maximale de 20 secondes d'audio, pré-buffer compris.
+  confirmation de début sur trois blocs, arrêt après 0,9 seconde de silence en
+  suivi (0,6 seconde en confirmation « oui/non »), attente initiale de 10 secondes
+  d'audio, capture maximale de 20 secondes d'audio, pré-buffer compris.
 - Absence de parole ou transcription vide : aucun appel au LLM.
 - Capture microphone normalisée en tableau mono `float32`, passée directement
   à Whisper : plus de nouvelle écriture automatique de `voice/test.wav`.
@@ -142,8 +155,9 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   (`add`/`today`/`list`/`for_date`/`complete`/`completed`/`delete`),
   `control_volume`, `control_app_volume`, `control_playback` et `manage_timer`.
   Un fast-path déterministe ([fast_path.py](src/jarvis/fast_path.py)) traite
-  avant Ollama (0 token) les commandes courtes exactes (heure, lecture, volume
-  général, minuteurs simples) hors réponses de suivi.
+  avant Ollama (0 token) les commandes courantes non ambiguës (heure, lecture,
+  volume général et par application, minuteurs chiffres/lettres/libellés/annulation,
+  notes rapides explicites et ouverture d'application confirmée) hors réponses de suivi.
   Une liste d'autorisation indépendante du modèle contrôle les noms, les
   arguments attendus et leurs types avant exécution. Les outils inconnus,
   arguments invalides et exceptions sont signalés et conservés dans l'historique.
@@ -1995,9 +2009,22 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
         `[Perf] route=fast_path total=3504.2ms (capture=4668.6ms stt=1481.8ms llm=0.0ms tool=0.0ms tts=2020.8ms) | tokens=0+0 | trim=0`
         (confirmant que la capture fixe post-réveil + silence est le principal levier pour la Phase 2).
       *Reste à faire :* relever également un tour LLM réel au micro si souhaité, puis engager la Phase 2.
-   - **Phase 2 — Lot 1 : Capture audio adaptative (non implémenté)** ([wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [voice_activity.py](src/jarvis/voice/voice_activity.py)) :
-     réduire les temps morts (`COMMAND_PAUSE_SECONDS` et `SILENCE_DURATION` adaptatifs)
-     sans couper les commandes enchaînées ni les pauses courtes, guidé par les mesures de Phase 1.
+   - **Phase 2 — Lot 1 : Capture audio adaptative (implémenté et validé au microphone sur commandes courtes/suivis/confirmations le 6 décembre 2026 sur `perf/adaptive-audio-capture`)** ([voice_activity.py](src/jarvis/voice/voice_activity.py), [wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [main.py](src/jarvis/main.py), [test_continuous_capture.py](tests/test_continuous_capture.py), [test_speech_to_text.py](tests/test_speech_to_text.py), [test_main.py](tests/test_main.py)) :
+     - `SilenceTracker` (`SPEECH_RESUME_FRAMES = 2`) dans [voice_activity.py](src/jarvis/voice/voice_activity.py) ignorant les pics/clics isolés de 20 ms pendant le silence de fin tout en laissant `is_speech()` intact pour `diagnose_audio`.
+     - Fenêtre d'établissement post-réveil `POST_WAKE_SETTLE_SECONDS = 0.14` (7 trames, audio intégralement conservé) dans `record_command()` ([wake_word.py](src/jarvis/voice/wake_word.py)) ; maintien de `COMMAND_PAUSE_SECONDS = 3.0` uniquement tant qu'aucune parole post-réveil n'est confirmée (`>= 3` trames), puis levée du plancher de 3 s et arrêt adaptatif après **`0,8 s`** de silence (`<= 2,0 s` de parole voisée) ou **`1,0 s`** (`> 2,0 s` pour les dictées longues), avec trace console `Capture post-réveil : ...`.
+     - Silence de fin ramené à **`0,9 s`** (`SILENCE_DURATION`) dans `record_audio()` ([speech_to_text.py](src/jarvis/voice/speech_to_text.py)) pour les réponses de suivi et à **`0,6 s`** (`CONFIRM_SILENCE_DURATION`) pour `_confirm_action` (« oui/non ») dans [main.py](src/jarvis/main.py).
+     - Documentation resynchronisée ([AGENTS.md](AGENTS.md), [docs/agent-workflow.md](docs/agent-workflow.md), [README.md](README.md) et haut de ce fichier).
+     *Vérifications exécutées sous Windows (CPython 3.14.5, le 6 décembre 2026) :*
+     - `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` :
+       **360 tests découverts, 337 réussis, 23 intégrations ignorées** en 4,713 s (mocks uniquement, aucun `ResourceWarning`).
+     - `JARVIS_TEST_LOCAL_MODELS=1` sur `LocalModelsTests.test_continuous_capture_keeps_command_with_real_transcription` :
+       **réussi** en 14,292 s hors réseau (flux synthétique Piper + VAD WebRTC + Whisper `small` `int8` réel, pauses `0 s` et `1,5 s` sur « Salut Jarvis. Prends une note : acheter du café. »).
+     - `uv run --offline --no-sync python -m compileall -q src tests` et `git diff --check` : réussis.
+     - *Essais réels au microphone rapportés par l'utilisateur le 6 décembre 2026 (`--console`) :*
+       - `Capture post-réveil : 1.70s audio (mur 1.73s, parole=0.38s, arrêt=silence_court)`, `1.72s audio (mur 1.73s, parole=0.30s, arrêt=silence_court)` et `2.26s audio (mur 2.29s, parole=0.64s, arrêt=silence_court)` (contre `~4,67 s` post-réveil en Phase 1).
+       - Confirmation vocale « Oui » : `Durée : 1.12s`–`1.20s` ; écoutes de suivi : `Durée : 1.44s`–`1.48s`.
+       - L'utilisateur confirme que le fonctionnement est bon ; les pauses longues post-réveil (`~1,5 s`) et dictées longues (`> 2 s`) restent testées sur flux synthétique et mocks.
+     *Reste à faire :* engager la **Phase 3a** (Streaming TTS vers Piper).
    - **Phase 3 — Streaming TTS puis migration STT (non implémenté)** :
      - **3a — Streaming TTS vers Piper (extrait du Lot 4)** ([main.py](src/jarvis/main.py), [text_to_speech.py](src/jarvis/voice/text_to_speech.py)) :
        diffuser les réponses conversationnelles phrase par phrase vers Piper, indépendamment du modèle LLM.

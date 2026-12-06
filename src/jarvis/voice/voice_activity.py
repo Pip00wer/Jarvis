@@ -16,6 +16,33 @@ vad.set_mode(1)
 
 # Seuil de volume
 RMS_THRESHOLD = 50
+START_SPEECH_FRAMES = 3
+SPEECH_RESUME_FRAMES = 2
+
+
+class SilenceTracker:
+    """Suit les trames de parole et de silence en ignorant les clics isolés de 20 ms."""
+
+    def __init__(self, resume_frames: int = SPEECH_RESUME_FRAMES) -> None:
+        if resume_frames < 1:
+            raise ValueError("resume_frames doit être >= 1.")
+        self.resume_frames = resume_frames
+        self.silence_frames = 0
+        self.speech_streak = 0
+        self.speech_frames = 0
+
+    def update(self, is_speech_frame: bool) -> int:
+        if is_speech_frame:
+            self.speech_streak += 1
+            if self.silence_frames == 0:
+                self.speech_frames += 1
+            elif self.speech_streak >= self.resume_frames:
+                self.silence_frames = 0
+                self.speech_frames += self.speech_streak
+        else:
+            self.speech_streak = 0
+            self.silence_frames += 1
+        return self.silence_frames
 
 
 # =========================
