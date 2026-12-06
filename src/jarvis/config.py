@@ -15,6 +15,17 @@ PIPER_MODEL = MODELS_DIR / "piper" / f"{PIPER_VOICE}.onnx"
 PIPER_CONFIG = PIPER_MODEL.with_suffix(".onnx.json")
 WHISPER_MODEL = MODELS_DIR / "whisper-small"
 WHISPER_FILES = ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")
+PARAKEET_REPO_ID = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+PARAKEET_MODEL = MODELS_DIR / "parakeet-tdt-0.6b-v3"
+PARAKEET_FILES = (
+    "config.json",
+    "encoder-model.int8.onnx",
+    "decoder_joint-model.int8.onnx",
+    "nemo128.onnx",
+    "vocab.txt",
+)
+DEFAULT_STT_BACKEND = "parakeet"
+SUPPORTED_STT_BACKENDS = ("whisper", "parakeet")
 
 OLLAMA_HOST = "http://127.0.0.1:11434"
 OLLAMA_MODEL = "qwen3:8b"
@@ -42,6 +53,23 @@ def parse_wake_word_gain(raw: str | None, default: float = DEFAULT_WAKE_WORD_GAI
 
 def get_wake_word_gain() -> float:
     return parse_wake_word_gain(os.environ.get("JARVIS_WAKE_WORD_GAIN"))
+
+
+def parse_stt_backend(raw: str | None, default: str = DEFAULT_STT_BACKEND) -> str:
+    """Valide le backend STT demandé (whisper par défaut, ou parakeet)."""
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value not in SUPPORTED_STT_BACKENDS:
+        supported = ", ".join(SUPPORTED_STT_BACKENDS)
+        raise ValueError(
+            f"JARVIS_STT_BACKEND invalide ({raw!r}) : attendu parmi {supported}."
+        )
+    return value
+
+
+def get_stt_backend() -> str:
+    return parse_stt_backend(os.environ.get("JARVIS_STT_BACKEND"))
 
 
 def __getattr__(name: str):

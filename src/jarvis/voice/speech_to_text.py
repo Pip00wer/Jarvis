@@ -1,5 +1,6 @@
 from collections import deque
 import gc
+from pathlib import Path
 import threading
 import time
 
@@ -8,7 +9,8 @@ from numpy.typing import NDArray
 import sounddevice as sd
 from . import voice_activity as va
 from jarvis.config import (
-    WHISPER_FILES, WHISPER_IDLE_SECONDS, WHISPER_MODEL, require_files,
+    PARAKEET_FILES, PARAKEET_MODEL, WHISPER_FILES, WHISPER_IDLE_SECONDS,
+    WHISPER_MODEL, get_stt_backend, parse_stt_backend, require_files,
 )
 
 
@@ -34,6 +36,7 @@ MAX_RECORDING_DURATION = 20.0
 MAX_RECORDING_FRAMES = int(MAX_RECORDING_DURATION / 0.02)
 
 model = None
+_model_backend: str | None = None
 _lock = threading.RLock()
 _unload_timer: threading.Timer | None = None
 _last_used = 0.0
@@ -43,21 +46,47 @@ class AudioCaptureError(RuntimeError):
     pass
 
 
+def required_model_files(backend: str | None = None) -> tuple[Path, ...]:
+    """Retourne les fichiers requis sur disque pour le backend STT demandé."""
+    active = get_stt_backend() if backend is None else parse_stt_backend(backend)
+    if active == "parakeet":
+        return tuple(PARAKEET_MODEL / name for name in PARAKEET_FILES)
+    return tuple(WHISPER_MODEL / name for name in WHISPER_FILES)
+
+
 def _get_model():
-    global model
+    global model, _model_backend
 
     with _lock:
-        if model is None:
-            from faster_whisper import WhisperModel
+        backend = get_stt_backend()
+        if model is not None and _model_backend is not None and _model_backend != backend:
+            unload()
 
-            require_files(WHISPER_MODEL / name for name in WHISPER_FILES)
-            model = WhisperModel(
-                str(WHISPER_MODEL),
-                device="cpu",
-                compute_type="int8",
-                local_files_only=True,
-            )
-            print("Modèle chargé")
+        if model is None:
+            if backend == "parakeet":
+                import onnx_asr
+
+                require_files(required_model_files("parakeet"))
+                model = onnx_asr.load_model(
+                    "nemo-parakeet-tdt-0.6b-v3",
+                    str(PARAKEET_MODEL),
+                    quantization="int8",
+                    providers=["CPUExecutionProvider"],
+                )
+                _model_backend = "parakeet"
+                print("Modèle Parakeet chargé")
+            else:
+                from faster_whisper import WhisperModel
+
+                require_files(required_model_files("whisper"))
+                model = WhisperModel(
+                    str(WHISPER_MODEL),
+                    device="cpu",
+                    compute_type="int8",
+                    local_files_only=True,
+                )
+                _model_backend = "whisper"
+                print("Modèle chargé")
 
         _schedule_unload()
         return model
@@ -82,17 +111,19 @@ def _unload_if_idle() -> None:
 
 
 def unload() -> None:
-    """Libère Whisper ; le verrou évite de le retirer pendant une transcription."""
-    global model, _unload_timer
+    """Libère le modèle STT ; le verrou évite de le retirer pendant une transcription."""
+    global model, _model_backend, _unload_timer
 
     with _lock:
         if _unload_timer is not None:
             _unload_timer.cancel()
             _unload_timer = None
         if model is not None:
+            label = "Parakeet" if _model_backend == "parakeet" else "Whisper"
             model = None
+            _model_backend = None
             gc.collect()
-            print("Modèle Whisper déchargé (inactivité)")
+            print(f"Modèle {label} déchargé (inactivité)")
 
 
 def preload() -> None:
@@ -251,18 +282,19 @@ def record_audio(
 
 def audio_transcription(audio: NDArray[np.float32]) -> str:
     with _lock:
-        segments = _get_model().transcribe(
-            audio,
-            beam_size=5,
-            language="fr",
-            initial_prompt="Salut Jarvis.",
-        )[0]
-
-        text = ""
-
-        for segment in segments:
-
-            text += segment.text
+        backend = get_stt_backend()
+        loaded = _get_model()
+        if backend == "parakeet":
+            result = loaded.recognize(audio, sample_rate=RATE)
+            text = result if isinstance(result, str) else " ".join(str(item) for item in result)
+        else:
+            segments = loaded.transcribe(
+                audio,
+                beam_size=5,
+                language="fr",
+                initial_prompt="Salut Jarvis.",
+            )[0]
+            text = "".join(segment.text for segment in segments)
 
         # Le délai d'inactivité repart de la fin de la transcription.
         _schedule_unload()

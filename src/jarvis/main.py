@@ -10,7 +10,7 @@ from jarvis.config import (
     OLLAMA_CONTEXT_TOKENS, OLLAMA_HOST, OLLAMA_KEEP_ALIVE_SECONDS, OLLAMA_MODEL,
     PIPER_CONFIG, PIPER_MODEL,
     SYSTEM_TOOLS_TOKEN_BUDGET,
-    WHISPER_FILES, WHISPER_MODEL, get_wake_word_gain, require_files,
+    get_wake_word_gain, require_files,
 )
 from jarvis import fast_path, metrics
 from jarvis.runtime import RuntimeController, TrayState
@@ -652,7 +652,7 @@ def _prepare() -> ollama.Client:
     get_wake_word_gain()
     require_files((
         PIPER_MODEL, PIPER_CONFIG, *wake_word.WAKEWORD_PATHS,
-        *(WHISPER_MODEL / name for name in WHISPER_FILES),
+        *stt.required_model_files(),
     ))
     sd.check_input_settings(channels=1, dtype="int16", samplerate=stt.RATE)
     sd.check_input_settings(channels=1, dtype="float32", samplerate=wake_word.RATE)
@@ -701,9 +701,9 @@ def _say(text: str) -> None:
 def _strip_wake_word(transcript: str) -> str:
     return re.sub(
         r"^(?:\s*(?:"
-        r"(?:salut[\s,;:!?.…-]+)?(?:jarvis(?:se)?|jervis|jarvie|gervis)\b[\s,;:!?.…-]*"
+        r"(?:salut[\s,;:!?.…-]+)?(?:jarvis(?:se)?|jervis|jarvie|jarvi|gervis|charvis|janvie|jarly|jan[\s-]*v)\b[\s,;:!?.…-]*"
         r"|(?:salut[\s,;:!?.…-]+)?j['’]ai\s+revis\b[\s,;:!?.…-]*"
-        r"|(?:salut[\s,;:!?.…-]+)?gervais\b(?:\s*[,;:!?.…-]+\s*|\s*$)"
+        r"|(?:salut[\s,;:!?.…-]+)?(?:gervais|charlie|service)\b(?:\s*[,;:!?.…-]+\s*|\s*$)"
         r"))+",
         "", transcript, count=1, flags=re.IGNORECASE,
     ).strip()

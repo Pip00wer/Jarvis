@@ -163,7 +163,9 @@ class LocalModelsTests(TestCase):
 
     def test_whisper_unloads_and_reloads_locally_without_network(self):
         audio = self.synthesize("Bonjour Jarvis.")
+        stt.unload()
         with (
+            patch.dict(os.environ, {"JARVIS_STT_BACKEND": "whisper"}),
             patch("socket.socket.connect", side_effect=AssertionError("Réseau interdit")),
             patch("socket.create_connection", side_effect=AssertionError("Réseau interdit")),
         ):
@@ -177,6 +179,28 @@ class LocalModelsTests(TestCase):
             self.assertIsNotNone(stt.model)
             self.assertIn("bonjour", transcript.lower())
             print(f"Whisper déchargé puis rechargé hors réseau en {elapsed:.2f}s : {transcript}")
+
+    def test_parakeet_transcribes_and_unloads_locally_without_network(self):
+        from jarvis.config import PARAKEET_FILES, PARAKEET_MODEL
+
+        if not all((PARAKEET_MODEL / name).is_file() and (PARAKEET_MODEL / name).stat().st_size for name in PARAKEET_FILES):
+            self.skipTest("Modèle Parakeet TDT 0.6B v3 non préparé localement")
+
+        audio = self.synthesize("Bonjour Jarvis.")
+        stt.unload()
+        with (
+            patch.dict(os.environ, {"JARVIS_STT_BACKEND": "parakeet"}),
+            patch("socket.socket.connect", side_effect=AssertionError("Réseau interdit")),
+            patch("socket.create_connection", side_effect=AssertionError("Réseau interdit")),
+        ):
+            start = perf_counter()
+            transcript = stt.audio_transcription(audio)
+            elapsed = perf_counter() - start
+            self.assertIsNotNone(stt.model)
+            self.assertIn("bonjour", transcript.lower())
+            stt.unload()
+            self.assertIsNone(stt.model)
+            print(f"Parakeet transcrit hors réseau en {elapsed:.2f}s : {transcript}")
 
     def test_real_playback_with_virtual_audio_output(self):
         tts.close()
