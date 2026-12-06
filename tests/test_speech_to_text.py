@@ -162,7 +162,7 @@ class SpeechToTextTests(TestCase):
             audio,
             beam_size=5,
             language="fr",
-            initial_prompt="Salut Jarvis.",
+            initial_prompt="Jarvis. Salut Jarvis.",
         )
 
     def tearDown(self):

@@ -103,10 +103,10 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Lancement pratique Windows et barre système | [launcher.py](src/jarvis/launcher.py), [tray.py](src/jarvis/tray.py), [runtime.py](src/jarvis/runtime.py), [launch_jarvis.cmd](launch_jarvis.cmd) | Vérification locale Ollama + démarrage auto `ollama serve` (10 s max), mode tray Win32 pur (`pywin32`, sans console via `pythonw.exe`, 5 états, pause micro, journal en mémoire, verrou d'instance unique), raccourci Menu Démarrer opt-in |
 | Paramètres et chemins | [config.py](src/jarvis/config.py) | Modèles dans `%LOCALAPPDATA%\Jarvis\models`, surcharge `JARVIS_MODELS_DIR` |
 | Installation des modèles | [prepare_models.py](src/jarvis/prepare_models.py) | Préparation explicite Piper/Whisper, réseau autorisé uniquement pour cette étape |
-| Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, tampon circulaire de 3 s, grâce de 3 s avant parole puis coupure adaptative (0,8 s / 1,0 s) sur le même flux micro |
+| Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, pré-buffer hybride de 0,4 s (purgé sur pause >= 60 ms avant commande), grâce de 3 s avant parole puis coupure adaptative (0,8 s / 1,0 s) sur le même flux micro |
 | Diagnostic audio | [diagnose_audio.py](src/jarvis/diagnose_audio.py) | Niveaux dBFS, saturation, scores wake word, gain temporaire, aucune sauvegarde audio |
 | Comparatif LLM | [benchmark_models.py](src/jarvis/benchmark_models.py) | Demandes synthétiques, vérification du routage/arguments, aucun outil exécuté |
-| Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; `onnx-asr` Parakeet TDT 0.6B v3 (`int8` CPU) par défaut, ou `faster-whisper` `small` (`int8` CPU) en repli via `JARVIS_STT_BACKEND=whisper` |
+| Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; `onnx-asr` Parakeet TDT 0.6B v3 (`int8` CPU) par défaut, ou `faster-whisper` `small` (`int8` CPU, `initial_prompt="Jarvis. Salut Jarvis."`) en repli via `JARVIS_STT_BACKEND=whisper` |
 | Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50, `SilenceTracker` anti-clics de 20 ms |
 | Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | Piper 1.8.0 sur CPU, `fr_FR-siwis-medium`, WAV en mémoire et pygame-ce |
 | Outils Windows | [application.py](src/jarvis/tools/application.py) | pywin32/COM, raccourcis du menu Démarrer, `os.startfile` |
@@ -133,11 +133,7 @@ et la gestion de ses erreurs de transport. Aucune version Python n'a changé.
   écrêtage sûr avant conversion PCM, seuil 0,5, `patience=2` ; réarmement après
   cinq scores bruts consécutifs `<=0,3` ; bref carillon non bloquant en mémoire
   (~110 ms, désactivable via `WAKE_SOUND_ENABLED`) à la détection.
-- Demande après réveil : tampon circulaire de 3 secondes, fenêtre d'établissement
-  de 140 ms (isolant le carillon et la fin du mot d'activation), grâce de 3 secondes
-  tant qu'aucune parole post-réveil n'est confirmée, puis arrêt adaptatif après
-  0,8 seconde de silence (`<= 2,0 s` de parole) ou 1,0 seconde (`> 2,0 s`) avec
-  filtrage des clics isolés de 20 ms ; 20 secondes maximum, tampon compris.
+- Demande après réveil : pré-buffer hybride de 0,4 seconde (`COMMAND_PRE_BUFFER_SECONDS = 0.4`, purgé automatiquement dès 3 trames / 60 ms de silence avant commande afin d'exclure le wake word en cas de pause), fenêtre d'établissement de 140 ms (isolant le carillon et la fin du mot d'activation), grâce de 3 secondes tant qu'aucune parole post-réveil n'est confirmée, puis arrêt adaptatif après 0,8 seconde de silence (`<= 2,0 s` de parole) ou 1,0 seconde (`> 2,0 s`) avec filtrage des clics isolés de 20 ms ; 20 secondes maximum, tampon compris.
 - Confirmations et réponses de suivi : blocs de 20 ms, pré-buffer de 500 ms,
   confirmation de début sur trois blocs, arrêt après 0,9 seconde de silence en
   suivi (0,6 seconde en confirmation « oui/non »), attente initiale de 10 secondes
@@ -2046,7 +2042,10 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
          - Latence STT mesurée : **`109,8 ms` à `331,9 ms`** (`stt=242.2ms`, `196.2ms`, `273.3ms`, `109.8ms`, `267.2ms`, `257.9ms`, `312.9ms`, `251.3ms`, `243.0ms`, `251.7ms`, `275.4ms`, `331.9ms`, `239.5ms`, `236.6ms` — environ **6× plus rapide** que les `1 481,8 ms` mesurés avec Whisper en Phase 1).
          - Transcription solide sur le français, les confirmations (`Oui.`) et les noms d'applications anglais (`Google Chrome`, `Steam`, `Apple Music`, `Python`).
          - Point d'attention observé : sans `initial_prompt`, Parakeet transcrit parfois le mot d'activation en variantes (`Charvis`, `Janvie`, `Jarly`, `Jan V`, `Salut Charlie`, `Service`), ce qui contourne `_strip_wake_word` et empêche le `fast_path` / `exit` sur ces tours ; une phrase rapide *« Jarvis. Qu'est-ce que tu penses, Estim? »* a aussi été mal comprise (*« Estim »* pour *« Steam »*).
-       *Reste à faire :* engager la **Phase 4** (allègement LLM).
+     - **Suppression hybride du wake word en capture post-réveil (implémenté le 6 décembre 2026)** ([wake_word.py](src/jarvis/voice/wake_word.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [test_continuous_capture.py](tests/test_continuous_capture.py), [test_speech_to_text.py](tests/test_speech_to_text.py)) :
+       - `COMMAND_PRE_BUFFER_SECONDS` réduit de `3` à `0.4` s (20 trames de 20 ms) et ajout de `POST_WAKE_PAUSE_DROP_FRAMES = 3` (60 ms) dans `record_command()` : si l'utilisateur fait une pause après le réveil, le pré-buffer est purgé pour ne plus envoyer le wake word au STT (Parakeet ou Whisper) ; s'il enchaîne sans pause, les 0,4 s sont conservés pour ne pas couper la première syllabe.
+       - `initial_prompt` du repli Whisper ajusté à `"Jarvis. Salut Jarvis."` dans [speech_to_text.py](src/jarvis/voice/speech_to_text.py).
+       *Reste à faire :* validation manuelle au microphone (`.\launch_jarvis.cmd --console`) avec Parakeet après cette suppression hybride du wake word, puis engager la **Phase 4** (allègement LLM).
    - **Phase 4 — Lot 4 (suite) : Allègement LLM (non implémenté)** ([benchmark_models.py](src/jarvis/benchmark_models.py), [main.py](src/jarvis/main.py)) :
      comparer des modèles locaux 3B–4B face à `qwen3:8b` sur RTX 3080 (cible ~3 Go VRAM, latence et
      fiabilité du tool-calling) avant toute bascule du modèle par défaut.
