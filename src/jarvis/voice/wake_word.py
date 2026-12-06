@@ -25,9 +25,10 @@ THRESHOLD = 0.5
 DETECTION_PATIENCE = 2
 RELEASE_THRESHOLD = 0.3
 RELEASE_FRAMES = 5
-COMMAND_PRE_BUFFER_SECONDS = 3
+COMMAND_PRE_BUFFER_SECONDS = 0.4
 COMMAND_PAUSE_SECONDS = 3
 POST_WAKE_SETTLE_SECONDS = 0.14
+POST_WAKE_PAUSE_DROP_FRAMES = 3
 COMMAND_SHORT_SILENCE_SECONDS = 0.8
 COMMAND_LONG_SILENCE_SECONDS = 1.0
 COMMAND_LONG_SPEECH_SECONDS = 2.0
@@ -158,6 +159,7 @@ def record_command(
     )
     long_speech_frames = int(round(COMMAND_LONG_SPEECH_SECONDS * RATE / stt.CHUNK))
     pre_buffer = deque(maxlen=pre_frames)
+    pre_frames_kept: list[NDArray[np.int16]] = []
     model_frames = []
     frames = []
     detected = False
@@ -204,7 +206,7 @@ def record_command(
                     raise WakeWordError(f"Erreur de détection : {error}") from error
                 if detected:
                     wake_at = time.perf_counter()
-                    frames.extend(pre_buffer)
+                    pre_frames_kept = list(pre_buffer)
                     stt.preload()
                     tts.play_wake_sound()
                     if on_wake is not None:
@@ -234,7 +236,9 @@ def record_command(
                     idle_silence_frames += 1
             else:
                 tracker.update(speech_detected)
-            if len(frames) >= stt.MAX_RECORDING_FRAMES:
+            if not command_started and idle_silence_frames >= POST_WAKE_PAUSE_DROP_FRAMES:
+                pre_frames_kept.clear()
+            if len(pre_frames_kept) + len(frames) >= stt.MAX_RECORDING_FRAMES:
                 stop_reason = "max"
                 print("Durée maximale d'enregistrement atteinte.")
                 break
@@ -265,7 +269,8 @@ def record_command(
             f"(mur {duration_ms / 1000.0:.2f}s, parole={speech_s:.2f}s, "
             f"arrêt={stop_reason})"
         )
-    return np.concatenate(frames).reshape(-1).astype(np.float32) / 32768.0
+    captured = pre_frames_kept + frames
+    return np.concatenate(captured).reshape(-1).astype(np.float32) / 32768.0
 
 
 # ============================================================

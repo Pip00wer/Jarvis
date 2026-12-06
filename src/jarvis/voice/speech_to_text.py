@@ -292,7 +292,7 @@ def audio_transcription(audio: NDArray[np.float32]) -> str:
                 audio,
                 beam_size=5,
                 language="fr",
-                initial_prompt="Salut Jarvis.",
+                initial_prompt="Jarvis. Salut Jarvis.",
             )[0]
             text = "".join(segment.text for segment in segments)
 
