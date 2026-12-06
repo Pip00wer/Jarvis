@@ -106,7 +106,7 @@ point d'entrée `jarvis = jarvis.main:main`.
 | Mot d'activation et capture enchaînée | [wake_word.py](src/jarvis/voice/wake_word.py) | OpenWakeWord 0.4.0, tampon circulaire de 3 s, grâce de 3 s avant parole puis coupure adaptative (0,8 s / 1,0 s) sur le même flux micro |
 | Diagnostic audio | [diagnose_audio.py](src/jarvis/diagnose_audio.py) | Niveaux dBFS, saturation, scores wake word, gain temporaire, aucune sauvegarde audio |
 | Comparatif LLM | [benchmark_models.py](src/jarvis/benchmark_models.py) | Demandes synthétiques, vérification du routage/arguments, aucun outil exécuté |
-| Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; faster-whisper `small`, CPU `int8`, français, `beam_size=5`, `initial_prompt="Salut Jarvis."` |
+| Capture et transcription | [speech_to_text.py](src/jarvis/voice/speech_to_text.py) | sounddevice, NumPy ; `onnx-asr` Parakeet TDT 0.6B v3 (`int8` CPU) par défaut, ou `faster-whisper` `small` (`int8` CPU) en repli via `JARVIS_STT_BACKEND=whisper` |
 | Détection de parole | [voice_activity.py](src/jarvis/voice/voice_activity.py) | WebRTC VAD mode 1, filtre RMS à 50, `SilenceTracker` anti-clics de 20 ms |
 | Synthèse et lecture | [text_to_speech.py](src/jarvis/voice/text_to_speech.py) | Piper 1.8.0 sur CPU, `fr_FR-siwis-medium`, WAV en mémoire et pygame-ce |
 | Outils Windows | [application.py](src/jarvis/tools/application.py) | pywin32/COM, raccourcis du menu Démarrer, `os.startfile` |
@@ -2036,10 +2036,17 @@ Aucun test automatique n'a été réexécuté pour cette mise à jour documentai
         *Essai réel au microphone rapporté par l'utilisateur le 6 décembre 2026 (`--console`) :*
         - Question ouverte sur les trous noirs (4 phrases, 124 tokens) : lecture fluide et enchaînée dès la première phrase ; trace `[Perf]` initiale (`total=37615.9ms`, `tts=24226.0ms`) ayant mis en évidence que `llm_ms` incluait `speaker.finish()`, corrigé ensuite en soustrayant `streamed_tts_ms` de `llm_ms`.
         *Reste à faire :* tester une interruption en cours de lecture si souhaité, puis engager la **Phase 3b** (migration STT).
-     - **3b — Lot 3 : Migration STT vers NVIDIA Parakeet TDT 0.6B v3 (ONNX `int8` CPU)** ([speech_to_text.py](src/jarvis/voice/speech_to_text.py), [prepare_models.py](src/jarvis/prepare_models.py), [config.py](src/jarvis/config.py)) :
-       remplacer `faster-whisper` `small` par un runtime ONNX léger compatible Python 3.14,
-       en conservant le mode 100 % hors ligne, le déchargement après 60 s d'inactivité et en
-       validant comparativement au micro les réponses courtes (*oui/non*) et noms d'apps anglais.
+     - **3b — Lot 3 : Migration STT vers NVIDIA Parakeet TDT 0.6B v3 (ONNX `int8` CPU via `onnx-asr`)** ([pyproject.toml](pyproject.toml), [config.py](src/jarvis/config.py), [prepare_models.py](src/jarvis/prepare_models.py), [speech_to_text.py](src/jarvis/voice/speech_to_text.py), [main.py](src/jarvis/main.py), [test_speech_to_text.py](tests/test_speech_to_text.py), [test_prepare_models.py](tests/test_prepare_models.py), [test_local_models.py](tests/test_local_models.py), [test_main.py](tests/test_main.py)) :
+       ajout de `onnx-asr==0.12.0` (compatible Python 3.14, réutilisant `onnxruntime==1.31.0`), bascule du backend par défaut vers `parakeet` (`JARVIS_STT_BACKEND=whisper` conservé en repli), préparation explicite hors ligne (`prepare_models` via `istupakov/parakeet-tdt-0.6b-v3-onnx`, incluant `config.json` pour `features_size=128`), préchargement `preload()`, déchargement après 60 s d'inactivité conservés, et ajout des variantes phonétiques (`jarvi`, `charvis`, `janvie`, `jarly`, `jan v`, `charlie`, `service`) dans `_strip_wake_word`.
+       *Vérifications exécutées sous Windows (CPython 3.14.5, le 6 décembre 2026) :*
+       - `uv run --offline --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q` : **376 tests découverts, 352 réussis, 24 intégrations ignorées** en 4,408 s (mocks uniquement, aucun `ResourceWarning`).
+       - `JARVIS_TEST_LOCAL_MODELS=1` + `JARVIS_STT_BACKEND=parakeet` sur `tests.test_local_models` : **24 tests découverts, 9 réussis hors réseau, 15 Ollama ignorés** en 21,014 s (aucun `ResourceWarning` ; chargement à froid + transcription Parakeet : `3,45 s` contre `2,41 s` pour Whisper).
+       - `uv run --offline --no-sync python -m compileall -q src tests` et `git diff --check` : réussis.
+       - *Essai réel au microphone rapporté par l'utilisateur le 6 décembre 2026 (`--console`, `JARVIS_STT_BACKEND=parakeet` après calibration micro à gain `1.0`, `4/4` réveils, `0 %` saturation) :*
+         - Latence STT mesurée : **`109,8 ms` à `331,9 ms`** (`stt=242.2ms`, `196.2ms`, `273.3ms`, `109.8ms`, `267.2ms`, `257.9ms`, `312.9ms`, `251.3ms`, `243.0ms`, `251.7ms`, `275.4ms`, `331.9ms`, `239.5ms`, `236.6ms` — environ **6× plus rapide** que les `1 481,8 ms` mesurés avec Whisper en Phase 1).
+         - Transcription solide sur le français, les confirmations (`Oui.`) et les noms d'applications anglais (`Google Chrome`, `Steam`, `Apple Music`, `Python`).
+         - Point d'attention observé : sans `initial_prompt`, Parakeet transcrit parfois le mot d'activation en variantes (`Charvis`, `Janvie`, `Jarly`, `Jan V`, `Salut Charlie`, `Service`), ce qui contourne `_strip_wake_word` et empêche le `fast_path` / `exit` sur ces tours ; une phrase rapide *« Jarvis. Qu'est-ce que tu penses, Estim? »* a aussi été mal comprise (*« Estim »* pour *« Steam »*).
+       *Reste à faire :* engager la **Phase 4** (allègement LLM).
    - **Phase 4 — Lot 4 (suite) : Allègement LLM (non implémenté)** ([benchmark_models.py](src/jarvis/benchmark_models.py), [main.py](src/jarvis/main.py)) :
      comparer des modèles locaux 3B–4B face à `qwen3:8b` sur RTX 3080 (cible ~3 Go VRAM, latence et
      fiabilité du tool-calling) avant toute bascule du modèle par défaut.

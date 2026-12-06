@@ -98,9 +98,10 @@ Le premier démarrage peut donc prendre quelques secondes.
 
 - **TTS :** Piper sur CPU, voix française Siwis, chargée une fois. Le WAV est
   généré et lu par pygame en mémoire, sans MP3 ni service Edge TTS.
-- **STT :** Whisper sur CPU en `int8`, chargé depuis un chemin local avec
-  `local_files_only=True`. Un tokenizer absent est refusé avant le chargement
-  pour éviter son téléchargement de secours.
+- **STT :** Parakeet TDT 0.6B v3 (`onnx-asr`, CPU `int8`) par défaut, chargé
+  localement hors ligne depuis `%LOCALAPPDATA%\Jarvis\models\parakeet-tdt-0.6b-v3`.
+  `faster-whisper` (`small`, CPU `int8`, `local_files_only=True`) reste disponible
+  en repli via `JARVIS_STT_BACKEND=whisper` (`uv run --no-sync python -m jarvis.prepare_models --stt whisper`).
 - **LLM :** `qwen3:8b` sur `http://127.0.0.1:11434`, sans proxy
   d'environnement ni suivi de redirections. Les métadonnées doivent décrire
   un modèle GGUF sans référence à un modèle/hôte distant. Réflexion désactivée

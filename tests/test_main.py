@@ -91,6 +91,34 @@ class MainWakeWordTests(TestCase):
             main_module._strip_wake_word("Jarvis. Jarvis. Ouvre Gemini."),
             "Ouvre Gemini.",
         )
+        self.assertEqual(
+            main_module._strip_wake_word("Salut Jarvi. Prends une note, achetez du café."),
+            "Prends une note, achetez du café.",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Charvis? Charvis. Charvis? Quelle heure est-il?"),
+            "Quelle heure est-il?",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Janvie, tu peux ouvrir Google Chrome?"),
+            "tu peux ouvrir Google Chrome?",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Salut Charlie? Tu peux remettre la musique?"),
+            "Tu peux remettre la musique?",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Service? Tu peux augmenter le son de Python?"),
+            "Tu peux augmenter le son de Python?",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Jarly, prends une note, acheter du café."),
+            "prends une note, acheter du café.",
+        )
+        self.assertEqual(
+            main_module._strip_wake_word("Jan V exit."),
+            "exit.",
+        )
 
     def test_combined_capture_is_not_followed_by_another_microphone_capture(self):
         main_module.wake_word.record_command.side_effect = ["full audio", "exit audio"]
